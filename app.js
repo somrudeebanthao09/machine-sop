@@ -17,7 +17,13 @@
   function getDemoMachines() {
     try {
       const saved = localStorage.getItem('sop_demo_machines');
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return parsed.map((m) => {
+          const def = DEFAULT_MACHINES.find((d) => d.id === m.id);
+          return def && !m.imageUrl ? { ...m, imageUrl: def.imageUrl || '' } : m;
+        });
+      }
     } catch (_) {}
     return JSON.parse(JSON.stringify(DEFAULT_MACHINES));
   }
@@ -202,7 +208,25 @@
     }
   }
 
-  // ================= VIDEO URL PARSERS (Google Drive + YouTube + MP4) =================
+  // ================= IMAGE & VIDEO URL PARSERS (Google Drive + YouTube + MP4) =================
+  function parseImageSource(url) {
+    if (!url || !String(url).trim()) return '';
+    const raw = String(url).trim();
+    if (raw.startsWith('drive:')) {
+      const id = raw.slice(6).trim();
+      return `https://drive.google.com/thumbnail?id=${id}&sz=w800`;
+    }
+    try {
+      const u = new URL(raw);
+      if (u.hostname.includes('drive.google.com')) {
+        const match = u.pathname.match(/\/file\/d\/([^/]+)/);
+        const fileId = match ? match[1] : u.searchParams.get('id');
+        if (fileId) return `https://drive.google.com/thumbnail?id=${fileId}&sz=w800`;
+      }
+    } catch (_) {}
+    return raw;
+  }
+
   function parseVideoSource(url) {
     if (!url || !String(url).trim()) return { type: 'demo' };
     const raw = String(url).trim();
@@ -448,32 +472,48 @@
                     const alarmCount = m.topics.filter((t) => t.category === 'alarm').length;
                     const partCount = m.topics.filter((t) => t.category === 'part').length;
                     const accent = getMachineAccent(m);
+                    const imgSrc = parseImageSource(m.imageUrl);
                     return `
                       <article class="machine-card" style="--card-accent: ${accent}">
-                        <div class="machine-card-top">
-                          <span class="code-pill">${escapeHtml(m.code)}</span>
-                          <button type="button" class="btn btn-ghost btn-sm js-open-qr" data-machine="${escapeHtml(m.id)}">
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                              <rect x="3" y="3" width="7" height="7" />
-                              <rect x="14" y="3" width="7" height="7" />
-                              <rect x="3" y="14" width="7" height="7" />
-                              <path d="M14 14h3v3h-3zM20 17v4M17 21h4" />
-                            </svg>
-                            QR Code
-                          </button>
-                        </div>
-                        <div class="machine-card-body js-open-machine" data-machine="${escapeHtml(m.id)}">
-                          <h2 class="machine-name">${escapeHtml(m.name)}</h2>
-                          <p class="machine-desc">${escapeHtml(m.location)}</p>
-                        </div>
-                        <div class="machine-meta">
-                          <div class="meta-counts">
-                            <span class="pill-mini pill-alarm">${alarmCount} Alarm</span>
-                            <span class="pill-mini pill-part">${partCount} อะไหล่</span>
+                        <div class="machine-thumb-wrap js-open-machine" data-machine="${escapeHtml(m.id)}">
+                          ${
+                            imgSrc
+                              ? `<img class="machine-thumb-img" src="${escapeHtml(imgSrc)}" alt="${escapeHtml(m.name)}" loading="lazy" />`
+                              : `<div class="machine-thumb-fallback">
+                                  <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+                                    <rect x="2" y="4" width="20" height="14" rx="2" />
+                                    <path d="M6 20h12M9 12h6M12 9v6" />
+                                  </svg>
+                                  <span>${escapeHtml(m.code)}</span>
+                                </div>`
+                          }
+                          <div class="machine-thumb-overlay">
+                            <span class="code-pill">${escapeHtml(m.code)}</span>
+                            <button type="button" class="btn btn-ghost btn-sm js-open-qr" data-machine="${escapeHtml(m.id)}">
+                              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <rect x="3" y="3" width="7" height="7" />
+                                <rect x="14" y="3" width="7" height="7" />
+                                <rect x="3" y="14" width="7" height="7" />
+                                <path d="M14 14h3v3h-3zM20 17v4M17 21h4" />
+                              </svg>
+                              QR Code
+                            </button>
                           </div>
-                          <button type="button" class="btn btn-ghost btn-sm js-open-machine" data-machine="${escapeHtml(m.id)}">
-                            ดูหัวข้อ →
-                          </button>
+                        </div>
+                        <div class="machine-card-inner">
+                          <div class="machine-card-body js-open-machine" data-machine="${escapeHtml(m.id)}">
+                            <h2 class="machine-name">${escapeHtml(m.name)}</h2>
+                            <p class="machine-desc">${escapeHtml(m.location)}</p>
+                          </div>
+                          <div class="machine-meta">
+                            <div class="meta-counts">
+                              <span class="pill-mini pill-alarm">${alarmCount} Alarm</span>
+                              <span class="pill-mini pill-part">${partCount} อะไหล่</span>
+                            </div>
+                            <button type="button" class="btn btn-ghost btn-sm js-open-machine" data-machine="${escapeHtml(m.id)}">
+                              ดูหัวข้อ →
+                            </button>
+                          </div>
                         </div>
                       </article>
                     `;
@@ -591,18 +631,30 @@
                 ${topics
                   .map((t) => {
                     const vInfo = parseVideoSource(t.videoUrl);
+                    const tImg = parseImageSource(t.imageUrl);
                     return `
                       <article class="topic-card js-open-topic" data-topic="${escapeHtml(t.id)}">
-                        <div class="topic-card-main">
-                          <div class="topic-badges">
-                            <span class="badge ${t.category === 'alarm' ? 'badge-alarm' : 'badge-part'}">
-                              ${t.category === 'alarm' ? 'แก้ไข Alarm' : 'เปลี่ยนอะไหล่'}
-                            </span>
-                            ${t.alarmCode ? `<span class="badge badge-code">${escapeHtml(t.alarmCode)}</span>` : ''}
-                            ${vInfo.type === 'drive' ? `<span class="badge badge-drive">Google Drive</span>` : ''}
+                        <div class="topic-card-left">
+                          <div class="topic-thumb">
+                            ${
+                              tImg
+                                ? `<img src="${escapeHtml(tImg)}" alt="${escapeHtml(t.title)}" loading="lazy" />`
+                                : `<div class="topic-thumb-fallback ${t.category === 'alarm' ? 'is-alarm' : 'is-part'}">
+                                    <span>${t.category === 'alarm' ? '⚠️ ALARM' : '🔧 PART'}</span>
+                                  </div>`
+                            }
                           </div>
-                          <h2 class="topic-title">${escapeHtml(t.title)}</h2>
-                          <p class="topic-summary">${escapeHtml(t.summary)}</p>
+                          <div class="topic-card-main">
+                            <div class="topic-badges">
+                              <span class="badge ${t.category === 'alarm' ? 'badge-alarm' : 'badge-part'}">
+                                ${t.category === 'alarm' ? 'แก้ไข Alarm' : 'เปลี่ยนอะไหล่'}
+                              </span>
+                              ${t.alarmCode ? `<span class="badge badge-code">${escapeHtml(t.alarmCode)}</span>` : ''}
+                              ${vInfo.type === 'drive' ? `<span class="badge badge-drive">Google Drive</span>` : ''}
+                            </div>
+                            <h2 class="topic-title">${escapeHtml(t.title)}</h2>
+                            <p class="topic-summary">${escapeHtml(t.summary)}</p>
+                          </div>
                         </div>
                         <div class="topic-card-side">
                           <span>${escapeHtml(t.duration)} • ${t.steps.length} ขั้นตอน</span>
@@ -1144,6 +1196,11 @@
               <label>คำอธิบายสั้นๆ</label>
               <input type="text" id="mDesc" class="form-control" placeholder="รายละเอียดเครื่องจักร" />
             </div>
+            <div class="form-field full">
+              <label>ลิงก์รูปภาพเครื่องจักร (Google Drive หรือ URL รูปภาพ)</label>
+              <input type="text" id="mImageUrl" class="form-control" placeholder="https://drive.google.com/file/d/XXXXX/view?usp=sharing" />
+              <span class="form-hint">* รองรับลิงก์แชร์ Google Drive (ตั้งค่า Anyone with the link -> Viewer) หรือลิงก์รูป .jpg/.png</span>
+            </div>
             <div class="form-field full" style="flex-direction:row; justify-content:flex-end;">
               <button type="submit" class="btn btn-primary">บันทึกเครื่องจักร</button>
             </div>
@@ -1179,9 +1236,10 @@
         const name = document.getElementById('mName').value.trim();
         const location = document.getElementById('mLoc').value.trim();
         const description = document.getElementById('mDesc').value.trim();
+        const imageUrl = document.getElementById('mImageUrl').value.trim();
         const id = code.toLowerCase().replace(/[^a-z0-9-]/g, '') + '-' + Date.now().toString().slice(-4);
 
-        const newMachine = { id, code, name, location, description, topics: [] };
+        const newMachine = { id, code, name, location, description, imageUrl, topics: [] };
         const res = await postToSheet({ action: 'addMachine', machine: newMachine });
         if (!res.ok) {
           showToast(res.message || 'เกิดข้อผิดพลาด');
@@ -1256,6 +1314,10 @@
               <input type="text" id="tVideoUrl" class="form-control" placeholder="https://drive.google.com/file/d/XXXXX/view?usp=sharing" />
               <span class="form-hint">* แนะนำให้แชร์ไฟล์ใน Google Drive เป็น "Anyone with the link -> Viewer" แล้วนำลิงก์มาวางตรงนี้ได้เลย</span>
             </div>
+            <div class="form-field full">
+              <label>ลิงก์รูปภาพปกหัวข้อ (Google Drive หรือ URL รูปภาพ)</label>
+              <input type="text" id="tImageUrl" class="form-control" placeholder="https://drive.google.com/file/d/YYYYY/view?usp=sharing" />
+            </div>
             <div class="form-field">
               <label>เครื่องมือ/อะไหล่ (บรรทัดละ 1 อย่าง)</label>
               <textarea id="tTools" class="form-control" placeholder="ประแจเบอร์ 10&#10;ไขควงแฉก"></textarea>
@@ -1309,6 +1371,7 @@
         const title = document.getElementById('tTitle').value.trim();
         const summary = document.getElementById('tSummary').value.trim();
         const videoUrl = document.getElementById('tVideoUrl').value.trim();
+        const imageUrl = document.getElementById('tImageUrl').value.trim();
 
         const splitLines = (txt) =>
           txt
@@ -1332,6 +1395,7 @@
           duration,
           estimatedTime: '10-15 นาที',
           videoUrl,
+          imageUrl,
           tools: tools.length ? tools : ['เครื่องมือพื้นฐาน'],
           safety: safety.length ? safety : ['ปฏิบัติตามกฎความปลอดภัยหน้างาน'],
           steps: steps.length ? steps : [{ title: 'ดำเนินการตามวิดีโอสาธิต', detail: summary || title }]

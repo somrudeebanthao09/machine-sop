@@ -9,6 +9,11 @@ window.MACHINE_SOP_DATA = [
     name: 'เครื่อง CNC Milling Mazak VCN-530C',
     location: 'Line A — โซนกลึงและกัดชิ้นงาน',
     description: 'ศูนย์กัดแนวตั้งความเร็วสูง สำหรับงานขึ้นรูปชิ้นส่วนโลหะ',
+    imageUrl:
+      'data:image/svg+xml;utf8,' +
+      encodeURIComponent(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360"><defs><linearGradient id="g1" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#eef2ff"/><stop offset="100%" stop-color="#c7d2fe"/></linearGradient></defs><rect width="640" height="360" fill="url(#g1)"/><rect x="180" y="65" width="280" height="230" rx="18" fill="#ffffff" stroke="#4f46e5" stroke-width="4"/><rect x="210" y="95" width="150" height="110" rx="10" fill="#e0e7ff" stroke="#6366f1" stroke-width="3"/><rect x="275" y="105" width="20" height="55" rx="4" fill="#4f46e5"/><path d="M240 190h90" stroke="#4f46e5" stroke-width="6" stroke-linecap="round"/><rect x="380" y="95" width="55" height="90" rx="8" fill="#1e1b4b"/><circle cx="407" cy="120" r="10" fill="#38bdf8"/><rect x="392" y="142" width="30" height="8" rx="3" fill="#818cf8"/><rect x="392" y="158" width="30" height="8" rx="3" fill="#818cf8"/><text x="320" y="330" text-anchor="middle" font-family="sans-serif" font-size="18" font-weight="700" fill="#3730a3">CNC MILLING CENTER</text></svg>'
+      ),
     topics: [
       {
         id: 'cnc01-alarm-e104',
@@ -94,6 +99,11 @@ window.MACHINE_SOP_DATA = [
     name: 'เครื่องบรรจุอัตโนมัติ Auto Packer P-400',
     location: 'Line B — โซนแพ็คกิ้ง',
     description: 'เครื่องซีลและบรรจุซองอัตโนมัติความเร็วสูง พร้อมชุดตัดฟิล์ม',
+    imageUrl:
+      'data:image/svg+xml;utf8,' +
+      encodeURIComponent(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360"><defs><linearGradient id="g2" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#ecfdf5"/><stop offset="100%" stop-color="#99f6e4"/></linearGradient></defs><rect width="640" height="360" fill="url(#g2)"/><rect x="130" y="210" width="380" height="34" rx="17" fill="#0f766e"/><circle cx="165" cy="227" r="10" fill="#ffffff"/><circle cx="320" cy="227" r="10" fill="#ffffff"/><circle cx="475" cy="227" r="10" fill="#ffffff"/><rect x="180" y="135" width="75" height="65" rx="8" fill="#ffffff" stroke="#0d9488" stroke-width="4"/><rect x="285" y="135" width="75" height="65" rx="8" fill="#ffffff" stroke="#0d9488" stroke-width="4"/><rect x="390" y="135" width="75" height="65" rx="8" fill="#ccfbf1" stroke="#0d9488" stroke-width="4"/><rect x="280" y="65" width="85" height="45" rx="8" fill="#0d9488"/><path d="M322 110v25" stroke="#0d9488" stroke-width="6"/><text x="320" y="310" text-anchor="middle" font-family="sans-serif" font-size="18" font-weight="700" fill="#115e59">AUTO PACKING LINE</text></svg>'
+      ),
     topics: [
       {
         id: 'pk02-alarm-e08',
@@ -174,6 +184,11 @@ window.MACHINE_SOP_DATA = [
     name: 'หุ่นยนต์แขนกล Palletizer Fanuc M-410',
     location: 'Line C — โซนจัดเรียงพาเลท',
     description: 'แขนกล 4 แกนสำหรับยกกล่องและจัดเรียงขึ้นพาเลทอัตโนมัติ',
+    imageUrl:
+      'data:image/svg+xml;utf8,' +
+      encodeURIComponent(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360"><defs><linearGradient id="g3" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#fffbeb"/><stop offset="100%" stop-color="#fde68a"/></linearGradient></defs><rect width="640" height="360" fill="url(#g3)"/><rect x="220" y="255" width="120" height="30" rx="8" fill="#b45309"/><path d="M280 255L245 165L350 110L415 165" fill="none" stroke="#d97706" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/><circle cx="280" cy="255" r="14" fill="#ffffff" stroke="#b45309" stroke-width="4"/><circle cx="245" cy="165" r="14" fill="#ffffff" stroke="#b45309" stroke-width="4"/><circle cx="350" cy="110" r="14" fill="#ffffff" stroke="#b45309" stroke-width="4"/><rect x="385" y="175" width="60" height="50" rx="6" fill="#ffffff" stroke="#d97706" stroke-width="4"/><text x="320" y="330" text-anchor="middle" font-family="sans-serif" font-size="18" font-weight="700" fill="#92400e">ROBOTIC PALLETIZER</text></svg>'
+      ),
     topics: [
       {
         id: 'rb03-alarm-srvo062',
