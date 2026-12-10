@@ -1,0 +1,1536 @@
+(function () {
+  const config = window.APP_CONFIG || {};
+  const DEFAULT_MACHINES = window.MACHINE_SOP_DATA || [];
+
+  function getDemoEmployees() {
+    try {
+      const saved = localStorage.getItem('sop_demo_employees');
+      if (saved) return JSON.parse(saved);
+    } catch (_) {}
+    return (config.DEMO_EMPLOYEES || []).map((e) => ({ ...e, active: true }));
+  }
+
+  function saveDemoEmployees(list) {
+    localStorage.setItem('sop_demo_employees', JSON.stringify(list));
+  }
+
+  function getDemoMachines() {
+    try {
+      const saved = localStorage.getItem('sop_demo_machines');
+      if (saved) return JSON.parse(saved);
+    } catch (_) {}
+    return JSON.parse(JSON.stringify(DEFAULT_MACHINES));
+  }
+
+  function saveDemoMachines(list) {
+    localStorage.setItem('sop_demo_machines', JSON.stringify(list));
+  }
+
+  let machines = getDemoMachines();
+
+  const appRoot = document.getElementById('appRoot');
+  const topbar = document.getElementById('topbar');
+  const userPill = document.getElementById('userPill');
+  const userPillName = document.getElementById('userPillName');
+  const openAdminBtn = document.getElementById('openAdminBtn');
+  const toastContainer = document.getElementById('toastContainer');
+
+  const MACHINE_ACCENTS = ['#4f46e5', '#0d9488', '#d97706', '#e11d48', '#0284c7', '#7c3aed'];
+
+  // Apply branding from config
+  if (config.APP_TITLE) document.getElementById('brandTitle').textContent = config.APP_TITLE;
+  if (config.APP_SUBTITLE) document.getElementById('brandSubtitle').textContent = config.APP_SUBTITLE;
+
+  // State
+  let searchQuery = '';
+  let activeCategory = 'all';
+  let adminTab = 'machines'; // 'machines' | 'topics' | 'employees'
+  let demoTimer = null;
+  let cameraStream = null;
+  let scanInterval = null;
+  let dataLoadedFromSheet = false;
+
+  function isAdminUser(emp) {
+    if (!emp) return false;
+    return (
+      String(emp.role || '').toLowerCase() === 'admin' ||
+      String(emp.id || '').toUpperCase() === 'ADMIN'
+    );
+  }
+
+  // ================= AUTH / EMPLOYEE SESSION =================
+  function getLoggedInEmployee() {
+    try {
+      const raw = sessionStorage.getItem('sop_employee');
+      return raw ? JSON.parse(raw) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function setLoggedInEmployee(emp) {
+    if (emp) {
+      sessionStorage.setItem('sop_employee', JSON.stringify(emp));
+    } else {
+      sessionStorage.removeItem('sop_employee');
+    }
+  }
+
+  async function verifyEmployeeId(empId) {
+    const cleanId = empId.trim().toUpperCase();
+    if (!cleanId) return { ok: false, message: 'กรุณากรอกรหัสพนักงาน' };
+
+    if (config.APPS_SCRIPT_URL) {
+      try {
+        const url = `${config.APPS_SCRIPT_URL}?action=login&empId=${encodeURIComponent(cleanId)}`;
+        const res = await fetch(url);
+        const json = await res.json();
+        return json;
+      } catch (err) {
+        return { ok: false, message: 'ไม่สามารถเชื่อมต่อ Google Sheets ได้ กรุณาลองใหม่อีกครั้ง' };
+      }
+    }
+
+    // Demo fallback mode
+    const demoList = getDemoEmployees();
+    const found = demoList.find((e) => e.id.toUpperCase() === cleanId);
+    if (found) {
+      if (found.active === false) {
+        return { ok: false, message: 'รหัสพนักงานนี้ถูกระงับการใช้งาน' };
+      }
+      return { ok: true, employee: found };
+    }
+    return { ok: false, message: `ไม่พบรหัสพนักงาน "${cleanId}" ในระบบ` };
+  }
+
+  async function postToSheet(payload) {
+    if (!config.APPS_SCRIPT_URL) return { ok: true, local: true };
+    try {
+      const res = await fetch(config.APPS_SCRIPT_URL, {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      });
+      return await res.json();
+    } catch (err) {
+      return { ok: false, message: 'บันทึกข้อมูลไปยัง Google Sheets ไม่สำเร็จ' };
+    }
+  }
+
+  async function loadMachinesFromSheet() {
+    if (!config.APPS_SCRIPT_URL || dataLoadedFromSheet) return;
+    try {
+      const res = await fetch(`${config.APPS_SCRIPT_URL}?action=data`);
+      const json = await res.json();
+      if (json && json.ok && Array.isArray(json.machines) && json.machines.length > 0) {
+        machines = json.machines;
+        dataLoadedFromSheet = true;
+      }
+    } catch (_) {
+      // Fallback silently to local data.js
+    }
+  }
+
+  // ================= HELPERS =================
+  function showToast(message) {
+    const el = document.createElement('div');
+    el.className = 'toast';
+    el.textContent = message;
+    toastContainer.appendChild(el);
+    setTimeout(() => {
+      el.remove();
+    }, 2600);
+  }
+
+  function getRouteParams() {
+    const params = new URLSearchParams(window.location.search);
+    return {
+      machineId: params.get('machine'),
+      topicId: params.get('topic'),
+      view: params.get('view')
+    };
+  }
+
+  function navigateTo(machineId, topicId, replace = false, view = null) {
+    stopDemoPlayer();
+    const url = new URL(window.location.href);
+    url.search = '';
+    if (view) url.searchParams.set('view', view);
+    if (machineId) url.searchParams.set('machine', machineId);
+    if (topicId) url.searchParams.set('topic', topicId);
+
+    if (replace) {
+      window.history.replaceState({}, '', url);
+    } else {
+      window.history.pushState({}, '', url);
+    }
+    render();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function findMachine(idOrCode) {
+    if (!idOrCode) return null;
+    const key = idOrCode.trim().toLowerCase();
+    return (
+      machines.find((m) => m.id.toLowerCase() === key || m.code.toLowerCase() === key) || null
+    );
+  }
+
+  function getMachineAccent(machine) {
+    const idx = machines.findIndex((m) => m.id === machine.id);
+    return MACHINE_ACCENTS[(idx >= 0 ? idx : 0) % MACHINE_ACCENTS.length];
+  }
+
+  function buildMachineUrl(machineId) {
+    const url = new URL(window.location.href);
+    url.search = '';
+    url.searchParams.set('machine', machineId);
+    return url.toString();
+  }
+
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function stopDemoPlayer() {
+    if (demoTimer) {
+      clearInterval(demoTimer);
+      demoTimer = null;
+    }
+  }
+
+  // ================= VIDEO URL PARSERS (Google Drive + YouTube + MP4) =================
+  function parseVideoSource(url) {
+    if (!url || !String(url).trim()) return { type: 'demo' };
+    const raw = String(url).trim();
+
+    // Shorthand: drive:FILE_ID
+    if (raw.startsWith('drive:')) {
+      const id = raw.slice(6).trim();
+      return { type: 'drive', embedUrl: `https://drive.google.com/file/d/${id}/preview` };
+    }
+
+    try {
+      const u = new URL(raw);
+
+      // Google Drive links:
+      // 1) https://drive.google.com/file/d/FILE_ID/view?usp=sharing
+      // 2) https://drive.google.com/open?id=FILE_ID
+      // 3) https://drive.google.com/uc?id=FILE_ID
+      if (u.hostname.includes('drive.google.com')) {
+        const match = u.pathname.match(/\/file\/d\/([^/]+)/);
+        const fileId = match ? match[1] : u.searchParams.get('id');
+        if (fileId) {
+          return {
+            type: 'drive',
+            embedUrl: `https://drive.google.com/file/d/${fileId}/preview`
+          };
+        }
+      }
+
+      // YouTube links
+      if (u.hostname.includes('youtube.com') && u.searchParams.get('v')) {
+        return {
+          type: 'youtube',
+          embedUrl: `https://www.youtube.com/embed/${u.searchParams.get('v')}`
+        };
+      }
+      if (u.hostname === 'youtu.be') {
+        return {
+          type: 'youtube',
+          embedUrl: `https://www.youtube.com/embed/${u.pathname.slice(1)}`
+        };
+      }
+    } catch (_) {
+      // Relative .mp4 path
+    }
+
+    return { type: 'mp4', src: raw };
+  }
+
+  // ================= LOGIN GATE VIEW =================
+  function renderLoginGate() {
+    topbar.hidden = true;
+    const { machineId } = getRouteParams();
+    const targetMachine = findMachine(machineId);
+    const isDemo = !config.APPS_SCRIPT_URL;
+
+    appRoot.innerHTML = `
+      <div class="login-shell">
+        <div class="login-card">
+          <div class="login-brand">
+            <span class="brand-mark" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <path d="M12 2L2 7l10 5 10-5-10-5z" />
+                <path d="M2 17l10 5 10-5" />
+                <path d="M2 12l10 5 10-5" />
+              </svg>
+            </span>
+            <div class="brand-text">
+              <strong>${escapeHtml(config.APP_TITLE || 'Machine SOP')}</strong>
+              <small>${escapeHtml(config.APP_SUBTITLE || 'Smart Maintenance & Alarm Guide')}</small>
+            </div>
+          </div>
+
+          ${
+            targetMachine
+              ? `
+                <div class="login-target-banner">
+                  <div class="login-target-icon">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <rect x="3" y="3" width="7" height="7" />
+                      <rect x="14" y="3" width="7" height="7" />
+                      <rect x="3" y="14" width="7" height="7" />
+                      <path d="M14 14h3v3h-3zM20 17v4M17 21h4" />
+                    </svg>
+                  </div>
+                  <div>
+                    <small>สแกน QR สำเร็จ — กำลังจะเปิดเครื่อง</small>
+                    <strong>${escapeHtml(targetMachine.code)} : ${escapeHtml(targetMachine.name)}</strong>
+                  </div>
+                </div>
+              `
+              : ''
+          }
+
+          <h1 class="login-title">ยืนยันรหัสพนักงาน</h1>
+          <p class="login-subtitle">กรอกรหัสพนักงานที่ Admin ลงทะเบียนไว้ในระบบเพื่อเข้าดูคู่มือและวิดีโอ</p>
+
+          <form id="loginForm">
+            <div class="input-group">
+              <label for="empIdInput" class="input-label">รหัสพนักงาน (Employee ID)</label>
+              <input
+                type="text"
+                id="empIdInput"
+                class="emp-input"
+                placeholder="เช่น EMP001"
+                autocomplete="off"
+                autofocus
+                required
+              />
+            </div>
+
+            <p class="login-error" id="loginError" hidden></p>
+
+            <button type="submit" class="btn btn-primary login-submit-btn" id="loginSubmitBtn">
+              เข้าสู่ระบบ
+            </button>
+          </form>
+
+          ${
+            isDemo
+              ? `
+                <div class="demo-hint-box">
+                  <span>โหมดทดสอบ (Demo):</span>
+                  <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                    ${(config.DEMO_EMPLOYEES || [])
+                      .map(
+                        (e) =>
+                          `<button type="button" class="demo-chip js-demo-emp" data-id="${escapeHtml(e.id)}">${escapeHtml(e.id)}</button>`
+                      )
+                      .join('')}
+                  </div>
+                </div>
+              `
+              : ''
+          }
+        </div>
+      </div>
+    `;
+
+    const empInput = document.getElementById('empIdInput');
+    const loginError = document.getElementById('loginError');
+    const submitBtn = document.getElementById('loginSubmitBtn');
+
+    appRoot.querySelectorAll('.js-demo-emp').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        empInput.value = chip.dataset.id;
+        empInput.focus();
+      });
+    });
+
+    document.getElementById('loginForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      loginError.hidden = true;
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'กำลังตรวจสอบ...';
+
+      const result = await verifyEmployeeId(empInput.value);
+      if (result.ok && result.employee) {
+        setLoggedInEmployee(result.employee);
+        showToast(`ยินดีต้อนรับ ${result.employee.name} (${result.employee.id})`);
+        render();
+      } else {
+        loginError.textContent = result.message || 'รหัสพนักงานไม่ถูกต้อง';
+        loginError.hidden = false;
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'เข้าสู่ระบบ';
+        empInput.focus();
+      }
+    });
+  }
+
+  // ================= HOME VIEW (MACHINE LIST) =================
+  function renderHome() {
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = machines.filter((m) => {
+      if (!q) return true;
+      const inMachine =
+        m.name.toLowerCase().includes(q) ||
+        m.code.toLowerCase().includes(q) ||
+        m.location.toLowerCase().includes(q);
+      const inTopics = m.topics.some(
+        (t) =>
+          t.title.toLowerCase().includes(q) ||
+          (t.alarmCode && t.alarmCode.toLowerCase().includes(q))
+      );
+      return inMachine || inTopics;
+    });
+
+    const totalAlarms = machines.reduce(
+      (sum, m) => sum + m.topics.filter((t) => t.category === 'alarm').length,
+      0
+    );
+    const totalParts = machines.reduce(
+      (sum, m) => sum + m.topics.filter((t) => t.category === 'part').length,
+      0
+    );
+
+    appRoot.innerHTML = `
+      <div class="animate-in">
+        <section class="page-header">
+          <div class="hero-banner">
+            <div>
+              <span class="hero-badge">● Smart Factory SOP</span>
+              <h1 class="page-title">เลือกเครื่องจักร</h1>
+              <p class="page-subtitle">ดูวิดีโอแก้ไข Alarm และเปลี่ยนอะไหล่ — สแกน QR หน้าเครื่องเพื่อเปิดตรงจุดทันที</p>
+            </div>
+            <div class="hero-stats">
+              <div class="hero-stat-box">
+                <strong>${machines.length}</strong>
+                <span>เครื่องจักร</span>
+              </div>
+              <div class="hero-stat-box">
+                <strong>${totalAlarms}</strong>
+                <span>Alarm</span>
+              </div>
+              <div class="hero-stat-box">
+                <strong>${totalParts}</strong>
+                <span>อะไหล่</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="search-wrap">
+            <svg class="search-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="11" cy="11" r="8" />
+              <path d="m21 21-4.3-4.3" />
+            </svg>
+            <input
+              type="search"
+              id="homeSearchInput"
+              class="search-input"
+              placeholder="ค้นหาชื่อเครื่อง, รหัสเครื่อง (CNC-01), หรือรหัส Alarm (AL-104)..."
+              value="${escapeHtml(searchQuery)}"
+            />
+          </div>
+        </section>
+
+        ${
+          filtered.length === 0
+            ? `<div class="empty-state">ไม่พบเครื่องจักรหรือหัวข้อที่ตรงกับ "${escapeHtml(searchQuery)}"</div>`
+            : `<div class="machine-grid">
+                ${filtered
+                  .map((m) => {
+                    const alarmCount = m.topics.filter((t) => t.category === 'alarm').length;
+                    const partCount = m.topics.filter((t) => t.category === 'part').length;
+                    const accent = getMachineAccent(m);
+                    return `
+                      <article class="machine-card" style="--card-accent: ${accent}">
+                        <div class="machine-card-top">
+                          <span class="code-pill">${escapeHtml(m.code)}</span>
+                          <button type="button" class="btn btn-ghost btn-sm js-open-qr" data-machine="${escapeHtml(m.id)}">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                              <rect x="3" y="3" width="7" height="7" />
+                              <rect x="14" y="3" width="7" height="7" />
+                              <rect x="3" y="14" width="7" height="7" />
+                              <path d="M14 14h3v3h-3zM20 17v4M17 21h4" />
+                            </svg>
+                            QR Code
+                          </button>
+                        </div>
+                        <div class="machine-card-body js-open-machine" data-machine="${escapeHtml(m.id)}">
+                          <h2 class="machine-name">${escapeHtml(m.name)}</h2>
+                          <p class="machine-desc">${escapeHtml(m.location)}</p>
+                        </div>
+                        <div class="machine-meta">
+                          <div class="meta-counts">
+                            <span class="pill-mini pill-alarm">${alarmCount} Alarm</span>
+                            <span class="pill-mini pill-part">${partCount} อะไหล่</span>
+                          </div>
+                          <button type="button" class="btn btn-ghost btn-sm js-open-machine" data-machine="${escapeHtml(m.id)}">
+                            ดูหัวข้อ →
+                          </button>
+                        </div>
+                      </article>
+                    `;
+                  })
+                  .join('')}
+              </div>`
+        }
+      </div>
+    `;
+
+    const input = document.getElementById('homeSearchInput');
+    if (input) {
+      input.addEventListener('input', (e) => {
+        searchQuery = e.target.value;
+        const pos = e.target.selectionStart;
+        renderHome();
+        const nextInput = document.getElementById('homeSearchInput');
+        if (nextInput) {
+          nextInput.focus();
+          nextInput.setSelectionRange(pos, pos);
+        }
+      });
+    }
+
+    appRoot.querySelectorAll('.js-open-machine').forEach((el) => {
+      el.addEventListener('click', () => {
+        activeCategory = 'all';
+        navigateTo(el.dataset.machine, null);
+      });
+    });
+
+    appRoot.querySelectorAll('.js-open-qr').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openSingleQrModal(el.dataset.machine);
+      });
+    });
+  }
+
+  // ================= MACHINE DETAIL VIEW =================
+  function renderMachine(machine) {
+    const accent = getMachineAccent(machine);
+    const topics = machine.topics.filter((t) => {
+      if (activeCategory !== 'all' && t.category !== activeCategory) return false;
+      const q = searchQuery.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        t.title.toLowerCase().includes(q) ||
+        t.summary.toLowerCase().includes(q) ||
+        (t.alarmCode && t.alarmCode.toLowerCase().includes(q))
+      );
+    });
+
+    appRoot.innerHTML = `
+      <div class="animate-in">
+        <div class="back-bar">
+          <button type="button" class="back-btn" id="backToHomeBtn">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="m15 18-6-6 6-6" />
+            </svg>
+            กลับหน้าเครื่องจักรทั้งหมด
+          </button>
+
+          <button type="button" class="btn btn-ghost btn-sm" id="machineQrBtn">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="3" width="7" height="7" />
+              <rect x="14" y="3" width="7" height="7" />
+              <rect x="3" y="14" width="7" height="7" />
+              <path d="M14 14h3v3h-3zM20 17v4M17 21h4" />
+            </svg>
+            QR Code เครื่องนี้
+          </button>
+        </div>
+
+        <section class="machine-banner" style="--card-accent: ${accent}">
+          <div class="machine-banner-info">
+            <span class="code-pill" style="--card-accent: ${accent}">${escapeHtml(machine.code)}</span>
+            <h1>${escapeHtml(machine.name)}</h1>
+            <p>${escapeHtml(machine.location)} • ${escapeHtml(machine.description)}</p>
+          </div>
+        </section>
+
+        <div class="filter-row">
+          <div class="tabs" role="tablist">
+            <button type="button" class="tab-btn ${activeCategory === 'all' ? 'active' : ''}" data-cat="all">
+              ทั้งหมด (${machine.topics.length})
+            </button>
+            <button type="button" class="tab-btn ${activeCategory === 'alarm' ? 'active' : ''}" data-cat="alarm">
+              แก้ไข Alarm (${machine.topics.filter((t) => t.category === 'alarm').length})
+            </button>
+            <button type="button" class="tab-btn ${activeCategory === 'part' ? 'active' : ''}" data-cat="part">
+              เปลี่ยนอะไหล่ (${machine.topics.filter((t) => t.category === 'part').length})
+            </button>
+          </div>
+
+          <div class="search-wrap" style="max-width: 300px;">
+            <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="11" cy="11" r="8" />
+              <path d="m21 21-4.3-4.3" />
+            </svg>
+            <input
+              type="search"
+              id="topicSearchInput"
+              class="search-input"
+              placeholder="ค้นหาหัวข้อ / รหัส Alarm..."
+              value="${escapeHtml(searchQuery)}"
+            />
+          </div>
+        </div>
+
+        ${
+          topics.length === 0
+            ? `<div class="empty-state">ไม่พบหัวข้อในหมวดนี้</div>`
+            : `<div class="topic-list">
+                ${topics
+                  .map((t) => {
+                    const vInfo = parseVideoSource(t.videoUrl);
+                    return `
+                      <article class="topic-card js-open-topic" data-topic="${escapeHtml(t.id)}">
+                        <div class="topic-card-main">
+                          <div class="topic-badges">
+                            <span class="badge ${t.category === 'alarm' ? 'badge-alarm' : 'badge-part'}">
+                              ${t.category === 'alarm' ? 'แก้ไข Alarm' : 'เปลี่ยนอะไหล่'}
+                            </span>
+                            ${t.alarmCode ? `<span class="badge badge-code">${escapeHtml(t.alarmCode)}</span>` : ''}
+                            ${vInfo.type === 'drive' ? `<span class="badge badge-drive">Google Drive</span>` : ''}
+                          </div>
+                          <h2 class="topic-title">${escapeHtml(t.title)}</h2>
+                          <p class="topic-summary">${escapeHtml(t.summary)}</p>
+                        </div>
+                        <div class="topic-card-side">
+                          <span>${escapeHtml(t.duration)} • ${t.steps.length} ขั้นตอน</span>
+                          <span class="play-circle-mini" aria-hidden="true">▶</span>
+                        </div>
+                      </article>
+                    `;
+                  })
+                  .join('')}
+              </div>`
+        }
+      </div>
+    `;
+
+    document.getElementById('backToHomeBtn').addEventListener('click', () => {
+      searchQuery = '';
+      navigateTo(null, null);
+    });
+
+    document.getElementById('machineQrBtn').addEventListener('click', () => {
+      openSingleQrModal(machine.id);
+    });
+
+    appRoot.querySelectorAll('.tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeCategory = btn.dataset.cat;
+        renderMachine(machine);
+      });
+    });
+
+    const topicSearch = document.getElementById('topicSearchInput');
+    if (topicSearch) {
+      topicSearch.addEventListener('input', (e) => {
+        searchQuery = e.target.value;
+        const pos = e.target.selectionStart;
+        renderMachine(machine);
+        const next = document.getElementById('topicSearchInput');
+        if (next) {
+          next.focus();
+          next.setSelectionRange(pos, pos);
+        }
+      });
+    }
+
+    appRoot.querySelectorAll('.js-open-topic').forEach((el) => {
+      el.addEventListener('click', () => {
+        searchQuery = '';
+        navigateTo(machine.id, el.dataset.topic);
+      });
+    });
+  }
+
+  // ================= TOPIC DETAIL VIEW (VIDEO + STEPS) =================
+  function renderTopic(machine, topic) {
+    const accent = getMachineAccent(machine);
+    const vInfo = parseVideoSource(topic.videoUrl);
+    let videoHtml = '';
+
+    if (vInfo.type === 'drive') {
+      videoHtml = `<iframe src="${escapeHtml(vInfo.embedUrl)}" title="${escapeHtml(topic.title)}" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
+    } else if (vInfo.type === 'youtube') {
+      videoHtml = `<iframe src="${escapeHtml(vInfo.embedUrl)}" title="${escapeHtml(topic.title)}" allowfullscreen></iframe>`;
+    } else if (vInfo.type === 'mp4') {
+      videoHtml = `<video controls playsinline preload="metadata" src="${escapeHtml(vInfo.src)}"></video>`;
+    } else {
+      videoHtml = `
+        <div class="demo-video-player" id="demoPlayer">
+          <div class="demo-video-top">
+            <span>${escapeHtml(machine.code)} • วิดีโอสาธิตขั้นตอน (Demo)</span>
+            <span id="demoStepCounter">ขั้นตอน 1 / ${topic.steps.length}</span>
+          </div>
+          <div class="demo-video-center">
+            <span class="demo-step-pill" id="demoStepPill">Step 1</span>
+            <h3 id="demoStepTitle">${escapeHtml(topic.steps[0]?.title || '')}</h3>
+            <p id="demoStepDetail">${escapeHtml(topic.steps[0]?.detail || '')}</p>
+          </div>
+          <div class="demo-video-controls">
+            <button type="button" class="demo-play-btn" id="demoPlayBtn" aria-label="เล่นหรือหยุดวิดีโอสาธิต">
+              ▶
+            </button>
+            <div class="demo-progress">
+              <div class="demo-progress-bar" id="demoProgressBar"></div>
+            </div>
+            <span style="font-size:12px; color:#cbd5e1;">${escapeHtml(topic.duration)}</span>
+          </div>
+        </div>
+      `;
+    }
+
+    const storageKey = `sop-checks:${machine.id}:${topic.id}`;
+    const savedChecks = JSON.parse(localStorage.getItem(storageKey) || '[]');
+
+    appRoot.innerHTML = `
+      <div class="animate-in">
+        <div class="back-bar">
+          <button type="button" class="back-btn" id="backToMachineBtn">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="m15 18-6-6 6-6" />
+            </svg>
+            กลับไปที่ ${escapeHtml(machine.code)}
+          </button>
+
+          <button type="button" class="btn btn-ghost btn-sm" id="backHomeShortBtn">
+            หน้าเครื่องจักรทั้งหมด
+          </button>
+        </div>
+
+        <div class="guide-layout">
+          <section class="guide-header-card">
+            <div class="topic-badges">
+              <span class="code-pill" style="--card-accent: ${accent}">${escapeHtml(machine.code)}</span>
+              <span class="badge ${topic.category === 'alarm' ? 'badge-alarm' : 'badge-part'}">
+                ${topic.category === 'alarm' ? 'แก้ไข Alarm' : 'เปลี่ยนอะไหล่'}
+              </span>
+              ${topic.alarmCode ? `<span class="badge badge-code">${escapeHtml(topic.alarmCode)}</span>` : ''}
+              ${vInfo.type === 'drive' ? `<span class="badge badge-drive">Google Drive Video</span>` : ''}
+            </div>
+            <h1>${escapeHtml(topic.title)}</h1>
+            <p>${escapeHtml(topic.summary)}</p>
+            <div class="guide-meta-strip">
+              <span>ความยาววิดีโอ: <strong>${escapeHtml(topic.duration)}</strong></span>
+              <span>เวลาดำเนินการ: <strong>${escapeHtml(topic.estimatedTime)}</strong></span>
+              <span>จำนวนขั้นตอน: <strong>${topic.steps.length} ขั้นตอน</strong></span>
+            </div>
+          </section>
+
+          <section class="video-card">
+            <div class="video-frame">${videoHtml}</div>
+            ${
+              vInfo.type === 'demo'
+                ? `<p class="video-caption">* โหมดวิดีโอสาธิต (ใส่ลิงก์ Google Drive ใน Google Sheet หรือ <code>data.js</code> เพื่อเล่นวิดีโอจริง)</p>`
+                : ''
+            }
+          </section>
+
+          <section class="guide-two-col">
+            <div class="info-card">
+              <h2 class="section-heading">🔧 เครื่องมือและอะไหล่ที่ต้องใช้</h2>
+              <ul class="bullet-list">
+                ${topic.tools.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}
+              </ul>
+            </div>
+
+            <div class="info-card safety-card">
+              <h2 class="section-heading">⚠️ ข้อควรระวังด้านความปลอดภัย</h2>
+              <ul class="bullet-list">
+                ${topic.safety.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}
+              </ul>
+            </div>
+          </section>
+
+          <section class="steps-card">
+            <div class="steps-header">
+              <h2 class="section-heading" style="margin:0;">✅ ขั้นตอนการปฏิบัติงาน</h2>
+              <span class="steps-progress-text" id="stepsProgressText"></span>
+            </div>
+            <div class="checklist-bar-track">
+              <div class="checklist-bar-fill" id="checklistBarFill"></div>
+            </div>
+            <div class="step-list" id="stepList">
+              ${topic.steps
+                .map((s, idx) => {
+                  const checked = Boolean(savedChecks[idx]);
+                  return `
+                    <label class="step-item ${checked ? 'done' : ''}">
+                      <input type="checkbox" class="step-check" data-idx="${idx}" ${checked ? 'checked' : ''} />
+                      <div>
+                        <div class="step-num">ขั้นตอนที่ ${idx + 1}</div>
+                        <h3 class="step-title">${escapeHtml(s.title)}</h3>
+                        <p class="step-detail">${escapeHtml(s.detail)}</p>
+                      </div>
+                    </label>
+                  `;
+                })
+                .join('')}
+            </div>
+          </section>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('backToMachineBtn').addEventListener('click', () => {
+      navigateTo(machine.id, null);
+    });
+
+    document.getElementById('backHomeShortBtn').addEventListener('click', () => {
+      navigateTo(null, null);
+    });
+
+    function updateChecklistProgress(notifyComplete = false) {
+      const boxes = Array.from(appRoot.querySelectorAll('.step-check'));
+      const doneCount = boxes.filter((b) => b.checked).length;
+      const pct = boxes.length > 0 ? Math.round((doneCount / boxes.length) * 100) : 0;
+      const label = document.getElementById('stepsProgressText');
+      const bar = document.getElementById('checklistBarFill');
+      if (label) label.textContent = `ทำแล้ว ${doneCount} / ${boxes.length} (${pct}%)`;
+      if (bar) bar.style.width = `${pct}%`;
+      if (notifyComplete && boxes.length > 0 && doneCount === boxes.length) {
+        showToast('ดำเนินการครบทุกขั้นตอนเรียบร้อย!');
+      }
+    }
+    updateChecklistProgress(false);
+
+    appRoot.querySelectorAll('.step-check').forEach((box) => {
+      box.addEventListener('change', () => {
+        const item = box.closest('.step-item');
+        if (item) item.classList.toggle('done', box.checked);
+        const state = Array.from(appRoot.querySelectorAll('.step-check')).map((b) => b.checked);
+        localStorage.setItem(storageKey, JSON.stringify(state));
+        updateChecklistProgress(box.checked);
+      });
+    });
+
+    // Interactive Demo Video Player
+    if (vInfo.type === 'demo' && topic.steps.length > 0) {
+      let currentIdx = 0;
+      let playing = false;
+      const playBtn = document.getElementById('demoPlayBtn');
+      const pill = document.getElementById('demoStepPill');
+      const titleEl = document.getElementById('demoStepTitle');
+      const detailEl = document.getElementById('demoStepDetail');
+      const counterEl = document.getElementById('demoStepCounter');
+      const barEl = document.getElementById('demoProgressBar');
+
+      function showDemoStep(idx) {
+        const step = topic.steps[idx];
+        pill.textContent = `Step ${idx + 1}`;
+        titleEl.textContent = step.title;
+        detailEl.textContent = step.detail;
+        counterEl.textContent = `ขั้นตอน ${idx + 1} / ${topic.steps.length}`;
+        barEl.style.width = `${((idx + 1) / topic.steps.length) * 100}%`;
+      }
+
+      showDemoStep(0);
+
+      playBtn.addEventListener('click', () => {
+        if (playing) {
+          playing = false;
+          playBtn.textContent = '▶';
+          stopDemoPlayer();
+        } else {
+          playing = true;
+          playBtn.textContent = '❚❚';
+          demoTimer = setInterval(() => {
+            currentIdx = (currentIdx + 1) % topic.steps.length;
+            showDemoStep(currentIdx);
+          }, 3000);
+        }
+      });
+    }
+  }
+
+  // ================= QR MODALS =================
+  const qrModal = document.getElementById('qrModal');
+  function openSingleQrModal(machineId) {
+    const machine = findMachine(machineId);
+    if (!machine) return;
+    const directUrl = buildMachineUrl(machine.id);
+
+    document.getElementById('qrMachineCode').textContent = machine.code;
+    document.getElementById('qrMachineName').textContent = machine.name;
+    document.getElementById('qrMachineLoc').textContent = machine.location;
+    document.getElementById('qrDirectUrl').value = directUrl;
+
+    const wrap = document.getElementById('qrCanvasWrap');
+    wrap.innerHTML = '';
+    const canvas = document.createElement('canvas');
+    window.SimpleQR.renderToCanvas(directUrl, canvas, 220);
+    wrap.appendChild(canvas);
+
+    qrModal.dataset.machineCode = machine.code;
+    qrModal.hidden = false;
+  }
+
+  document.getElementById('closeQrModalBtn').addEventListener('click', () => {
+    qrModal.hidden = true;
+  });
+
+  document.getElementById('copyQrUrlBtn').addEventListener('click', async () => {
+    const input = document.getElementById('qrDirectUrl');
+    try {
+      await navigator.clipboard.writeText(input.value);
+      showToast('คัดลอกลิงก์ QR Code แล้ว');
+    } catch (_) {
+      input.select();
+    }
+  });
+
+  document.getElementById('downloadQrBtn').addEventListener('click', () => {
+    const canvas = document.querySelector('#qrCanvasWrap canvas');
+    if (!canvas) return;
+    const link = document.createElement('a');
+    link.download = `QR-${qrModal.dataset.machineCode || 'machine'}.png`;
+    link.href = canvas.toDataURL('image/png');
+    link.click();
+  });
+
+  document.getElementById('printQrBtn').addEventListener('click', () => {
+    window.print();
+  });
+
+  const allQrModal = document.getElementById('allQrModal');
+  document.getElementById('openAllQrBtn').addEventListener('click', () => {
+    const grid = document.getElementById('allQrGrid');
+    grid.innerHTML = '';
+    machines.forEach((m) => {
+      const card = document.createElement('div');
+      card.className = 'qr-print-sheet';
+      card.innerHTML = `
+        <div class="qr-badge">${escapeHtml(m.code)}</div>
+        <h4 class="qr-machine-name">${escapeHtml(m.name)}</h4>
+        <p class="qr-machine-loc">${escapeHtml(m.location)}</p>
+        <div class="qr-canvas-wrap"></div>
+        <p class="qr-hint">สแกนเพื่อเปิดคู่มือเครื่อง</p>
+      `;
+      const canvas = document.createElement('canvas');
+      window.SimpleQR.renderToCanvas(buildMachineUrl(m.id), canvas, 150);
+      card.querySelector('.qr-canvas-wrap').appendChild(canvas);
+      grid.appendChild(card);
+    });
+    allQrModal.hidden = false;
+  });
+
+  document.getElementById('closeAllQrModalBtn').addEventListener('click', () => {
+    allQrModal.hidden = true;
+  });
+
+  document.getElementById('printAllQrBtn').addEventListener('click', () => {
+    window.print();
+  });
+
+  // ================= SCANNER MODAL =================
+  const scannerModal = document.getElementById('scannerModal');
+  const scannerVideo = document.getElementById('scannerVideo');
+  const scannerPlaceholder = document.getElementById('scannerPlaceholder');
+  const scannerStatus = document.getElementById('scannerStatus');
+
+  function stopCamera() {
+    if (scanInterval) {
+      clearInterval(scanInterval);
+      scanInterval = null;
+    }
+    if (cameraStream) {
+      cameraStream.getTracks().forEach((t) => t.stop());
+      cameraStream = null;
+    }
+    scannerVideo.hidden = true;
+    scannerPlaceholder.hidden = false;
+    scannerStatus.textContent = '';
+  }
+
+  document.getElementById('openScannerBtn').addEventListener('click', () => {
+    scannerModal.hidden = false;
+  });
+
+  document.getElementById('closeScannerModalBtn').addEventListener('click', () => {
+    stopCamera();
+    scannerModal.hidden = true;
+  });
+
+  document.getElementById('startCameraBtn').addEventListener('click', async () => {
+    if (!('BarcodeDetector' in window)) {
+      scannerStatus.textContent =
+        'เบราว์เซอร์นี้ไม่รองรับ BarcodeDetector — แนะนำใช้กล้องมือถือสแกน QR ได้เลย หรือกรอกรหัสเครื่องด้านล่าง';
+      return;
+    }
+    try {
+      cameraStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment' }
+      });
+      scannerVideo.srcObject = cameraStream;
+      await scannerVideo.play();
+      scannerVideo.hidden = false;
+      scannerPlaceholder.hidden = true;
+      scannerStatus.textContent = 'กำลังส่องหา QR Code...';
+
+      const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+      scanInterval = setInterval(async () => {
+        try {
+          const codes = await detector.detect(scannerVideo);
+          if (codes.length > 0) {
+            const raw = codes[0].rawValue;
+            let targetId = raw;
+            try {
+              const parsed = new URL(raw);
+              if (parsed.searchParams.get('machine')) {
+                targetId = parsed.searchParams.get('machine');
+              }
+            } catch (_) {}
+
+            const matched = findMachine(targetId);
+            if (matched) {
+              stopCamera();
+              scannerModal.hidden = true;
+              navigateTo(matched.id, null);
+            } else {
+              scannerStatus.textContent = `พบ QR: ${raw} (ไม่พบเครื่องในระบบ)`;
+            }
+          }
+        } catch (_) {}
+      }, 350);
+    } catch (_) {
+      scannerStatus.textContent = 'ไม่สามารถเปิดกล้องได้ กรุณาอนุญาตการใช้กล้องหรือกรอกรหัสเครื่องด้านล่าง';
+    }
+  });
+
+  document.getElementById('quickJumpForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const val = document.getElementById('quickJumpInput').value;
+    const matched = findMachine(val);
+    if (matched) {
+      stopCamera();
+      scannerModal.hidden = true;
+      document.getElementById('quickJumpInput').value = '';
+      navigateTo(matched.id, null);
+    } else {
+      scannerStatus.textContent = `ไม่พบรหัสเครื่อง "${val}" (ลอง: CNC-01, PK-02, RB-03)`;
+    }
+  });
+
+  [qrModal, allQrModal, scannerModal].forEach((modal) => {
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) {
+        if (modal === scannerModal) stopCamera();
+        modal.hidden = true;
+      }
+    });
+  });
+
+  document.getElementById('brandHomeLink').addEventListener('click', (e) => {
+    e.preventDefault();
+    searchQuery = '';
+    activeCategory = 'all';
+    navigateTo(null, null);
+  });
+
+  document.getElementById('logoutBtn').addEventListener('click', () => {
+    setLoggedInEmployee(null);
+    showToast('ออกจากระบบแล้ว');
+    render();
+  });
+
+  if (openAdminBtn) {
+    openAdminBtn.addEventListener('click', () => {
+      navigateTo(null, null, false, 'admin');
+    });
+  }
+
+  // ================= ADMIN PANEL VIEW =================
+  async function fetchAdminEmployees() {
+    if (config.APPS_SCRIPT_URL) {
+      try {
+        const res = await fetch(`${config.APPS_SCRIPT_URL}?action=employees`);
+        const json = await res.json();
+        if (json && json.ok && Array.isArray(json.employees)) return json.employees;
+      } catch (_) {}
+    }
+    return getDemoEmployees();
+  }
+
+  async function renderAdminPanel() {
+    const emp = getLoggedInEmployee();
+    if (!isAdminUser(emp)) {
+      showToast('สิทธิ์ไม่เพียงพอ: เฉพาะ Admin เท่านั้น');
+      navigateTo(null, null, true);
+      return;
+    }
+
+    const employees = adminTab === 'employees' ? await fetchAdminEmployees() : [];
+
+    appRoot.innerHTML = `
+      <div class="animate-in">
+        <div class="back-bar">
+          <button type="button" class="back-btn" id="adminBackHomeBtn">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="m15 18-6-6 6-6" />
+            </svg>
+            กลับหน้าเครื่องจักรทั้งหมด
+          </button>
+        </div>
+
+        <section class="admin-header-card">
+          <div>
+            <h1>⚙️ Admin Panel — จัดการข้อมูลหน้าเว็บ</h1>
+            <p>${
+              config.APPS_SCRIPT_URL
+                ? 'เชื่อมต่อ Google Sheets แล้ว (บันทึกตรงลงฐานข้อมูล)'
+                : 'โหมด Demo (บันทึกลงเบราว์เซอร์อัตโนมัติ — เชื่อม Google Sheets ได้ใน config.js)'
+            }</p>
+          </div>
+          <div class="tabs" style="background: rgba(255,255,255,0.12);">
+            <button type="button" class="tab-btn ${adminTab === 'machines' ? 'active' : ''}" data-admintab="machines" style="${adminTab !== 'machines' ? 'color:#e2e8f0;' : ''}">
+              เครื่องจักร (${machines.length})
+            </button>
+            <button type="button" class="tab-btn ${adminTab === 'topics' ? 'active' : ''}" data-admintab="topics" style="${adminTab !== 'topics' ? 'color:#e2e8f0;' : ''}">
+              หัวข้อ &amp; วิดีโอ
+            </button>
+            <button type="button" class="tab-btn ${adminTab === 'employees' ? 'active' : ''}" data-admintab="employees" style="${adminTab !== 'employees' ? 'color:#e2e8f0;' : ''}">
+              พนักงาน
+            </button>
+          </div>
+        </section>
+
+        <div class="admin-grid" id="adminTabContent"></div>
+      </div>
+    `;
+
+    document.getElementById('adminBackHomeBtn').addEventListener('click', () => {
+      navigateTo(null, null);
+    });
+
+    appRoot.querySelectorAll('[data-admintab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        adminTab = btn.dataset.admintab;
+        renderAdminPanel();
+      });
+    });
+
+    const contentEl = document.getElementById('adminTabContent');
+
+    if (adminTab === 'machines') {
+      contentEl.innerHTML = `
+        <div class="admin-card">
+          <h2>➕ เพิ่มเครื่องจักรใหม่</h2>
+          <form id="addMachineForm" class="form-grid">
+            <div class="form-field">
+              <label>รหัสเครื่อง (Code) *</label>
+              <input type="text" id="mCode" class="form-control" placeholder="เช่น CNC-04" required />
+            </div>
+            <div class="form-field">
+              <label>ชื่อเครื่องจักร *</label>
+              <input type="text" id="mName" class="form-control" placeholder="เช่น เครื่องกลึง CNC Lathe" required />
+            </div>
+            <div class="form-field">
+              <label>โซน / Line</label>
+              <input type="text" id="mLoc" class="form-control" placeholder="เช่น Line D — โซนประกอบ" />
+            </div>
+            <div class="form-field">
+              <label>คำอธิบายสั้นๆ</label>
+              <input type="text" id="mDesc" class="form-control" placeholder="รายละเอียดเครื่องจักร" />
+            </div>
+            <div class="form-field full" style="flex-direction:row; justify-content:flex-end;">
+              <button type="submit" class="btn btn-primary">บันทึกเครื่องจักร</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="admin-card">
+          <h2>📋 รายการเครื่องจักรทั้งหมด (${machines.length})</h2>
+          <div class="admin-list">
+            ${machines
+              .map(
+                (m) => `
+                <div class="admin-row">
+                  <div class="admin-row-info">
+                    <span class="admin-row-title">${escapeHtml(m.code)} — ${escapeHtml(m.name)}</span>
+                    <span class="admin-row-sub">${escapeHtml(m.location)} • ${m.topics.length} หัวข้อ</span>
+                  </div>
+                  <div class="admin-row-actions">
+                    <button type="button" class="btn btn-ghost btn-sm js-admin-qr" data-id="${escapeHtml(m.id)}">QR Code</button>
+                    <button type="button" class="btn btn-danger-ghost js-del-machine" data-id="${escapeHtml(m.id)}">ลบ</button>
+                  </div>
+                </div>
+              `
+              )
+              .join('')}
+          </div>
+        </div>
+      `;
+
+      document.getElementById('addMachineForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const code = document.getElementById('mCode').value.trim().toUpperCase();
+        const name = document.getElementById('mName').value.trim();
+        const location = document.getElementById('mLoc').value.trim();
+        const description = document.getElementById('mDesc').value.trim();
+        const id = code.toLowerCase().replace(/[^a-z0-9-]/g, '') + '-' + Date.now().toString().slice(-4);
+
+        const newMachine = { id, code, name, location, description, topics: [] };
+        const res = await postToSheet({ action: 'addMachine', machine: newMachine });
+        if (!res.ok) {
+          showToast(res.message || 'เกิดข้อผิดพลาด');
+          return;
+        }
+        machines.push(newMachine);
+        saveDemoMachines(machines);
+        showToast(`เพิ่มเครื่อง ${code} เรียบร้อย`);
+        renderAdminPanel();
+      });
+
+      contentEl.querySelectorAll('.js-admin-qr').forEach((btn) => {
+        btn.addEventListener('click', () => openSingleQrModal(btn.dataset.id));
+      });
+
+      contentEl.querySelectorAll('.js-del-machine').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const targetId = btn.dataset.id;
+          const res = await postToSheet({ action: 'deleteMachine', machineId: targetId });
+          if (!res.ok) {
+            showToast(res.message || 'ลบไม่สำเร็จ');
+            return;
+          }
+          machines = machines.filter((m) => m.id !== targetId);
+          saveDemoMachines(machines);
+          showToast('ลบเครื่องจักรแล้ว');
+          renderAdminPanel();
+        });
+      });
+    } else if (adminTab === 'topics') {
+      const allTopics = machines.flatMap((m) =>
+        m.topics.map((t) => ({ ...t, machineId: m.id, machineCode: m.code }))
+      );
+
+      contentEl.innerHTML = `
+        <div class="admin-card">
+          <h2>🎬 เพิ่มหัวข้อแก้ไข Alarm / เปลี่ยนอะไหล่ &amp; วิดีโอ</h2>
+          <form id="addTopicForm" class="form-grid">
+            <div class="form-field">
+              <label>เลือกเครื่องจักร *</label>
+              <select id="tMachineId" class="form-control" required>
+                ${machines
+                  .map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.code)} — ${escapeHtml(m.name)}</option>`)
+                  .join('')}
+              </select>
+            </div>
+            <div class="form-field">
+              <label>หมวดหมู่ *</label>
+              <select id="tCategory" class="form-control">
+                <option value="alarm">แก้ไข Alarm</option>
+                <option value="part">เปลี่ยนอะไหล่</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label>รหัส Alarm (ถ้ามี)</label>
+              <input type="text" id="tAlarmCode" class="form-control" placeholder="เช่น AL-205" />
+            </div>
+            <div class="form-field">
+              <label>ความยาววิดีโอ / เวลาทำ</label>
+              <input type="text" id="tDuration" class="form-control" value="03:00" placeholder="เช่น 03:00" />
+            </div>
+            <div class="form-field full">
+              <label>ชื่อหัวข้อ *</label>
+              <input type="text" id="tTitle" class="form-control" placeholder="เช่น แก้ไข Alarm AL-205: Servo Error หรือ เปลี่ยนสายพานแกน Y" required />
+            </div>
+            <div class="form-field full">
+              <label>คำอธิบายสั้นๆ</label>
+              <input type="text" id="tSummary" class="form-control" placeholder="สรุปอาการหรือสิ่งที่ต้องทำ" />
+            </div>
+            <div class="form-field full">
+              <label>ลิงก์วิดีโอ Google Drive / YouTube / MP4</label>
+              <input type="text" id="tVideoUrl" class="form-control" placeholder="https://drive.google.com/file/d/XXXXX/view?usp=sharing" />
+              <span class="form-hint">* แนะนำให้แชร์ไฟล์ใน Google Drive เป็น "Anyone with the link -> Viewer" แล้วนำลิงก์มาวางตรงนี้ได้เลย</span>
+            </div>
+            <div class="form-field">
+              <label>เครื่องมือ/อะไหล่ (บรรทัดละ 1 อย่าง)</label>
+              <textarea id="tTools" class="form-control" placeholder="ประแจเบอร์ 10&#10;ไขควงแฉก"></textarea>
+            </div>
+            <div class="form-field">
+              <label>ข้อควรระวัง (บรรทัดละ 1 ข้อ)</label>
+              <textarea id="tSafety" class="form-control" placeholder="กด Emergency Stop ก่อนเริ่มงาน&#10;ตัดไฟหลักก่อนถอดสาย"></textarea>
+            </div>
+            <div class="form-field full">
+              <label>ขั้นตอนการทำ (บรรทัดละ 1 ขั้นตอน รูปแบบ: หัวข้อ | รายละเอียด)</label>
+              <textarea id="tSteps" class="form-control" placeholder="ปิดสวิตช์หลัก|หมุน Main Breaker ไปที่ OFF&#10;ถอดอะไหล่เดิม|ใช้ประแจคลายน็อต 4 ตัว"></textarea>
+            </div>
+            <div class="form-field full" style="flex-direction:row; justify-content:flex-end;">
+              <button type="submit" class="btn btn-primary">บันทึกหัวข้อและวิดีโอ</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="admin-card">
+          <h2>📚 หัวข้อทั้งหมดในระบบ (${allTopics.length})</h2>
+          <div class="admin-list">
+            ${allTopics
+              .map(
+                (t) => `
+                <div class="admin-row">
+                  <div class="admin-row-info">
+                    <span class="admin-row-title">[${escapeHtml(t.machineCode)}] ${escapeHtml(t.title)}</span>
+                    <span class="admin-row-sub">
+                      ${t.category === 'alarm' ? 'แก้ไข Alarm' : 'เปลี่ยนอะไหล่'}
+                      ${t.videoUrl ? '• มีลิงก์วิดีโอแล้ว' : '• โหมด Demo'}
+                    </span>
+                  </div>
+                  <div class="admin-row-actions">
+                    <button type="button" class="btn btn-ghost btn-sm js-view-topic" data-m="${escapeHtml(t.machineId)}" data-t="${escapeHtml(t.id)}">เปิดดู</button>
+                    <button type="button" class="btn btn-danger-ghost js-del-topic" data-m="${escapeHtml(t.machineId)}" data-t="${escapeHtml(t.id)}">ลบ</button>
+                  </div>
+                </div>
+              `
+              )
+              .join('')}
+          </div>
+        </div>
+      `;
+
+      document.getElementById('addTopicForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const machineId = document.getElementById('tMachineId').value;
+        const category = document.getElementById('tCategory').value;
+        const alarmCode = document.getElementById('tAlarmCode').value.trim() || null;
+        const duration = document.getElementById('tDuration').value.trim() || '03:00';
+        const title = document.getElementById('tTitle').value.trim();
+        const summary = document.getElementById('tSummary').value.trim();
+        const videoUrl = document.getElementById('tVideoUrl').value.trim();
+
+        const splitLines = (txt) =>
+          txt
+            .split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean);
+
+        const tools = splitLines(document.getElementById('tTools').value);
+        const safety = splitLines(document.getElementById('tSafety').value);
+        const steps = splitLines(document.getElementById('tSteps').value).map((line) => {
+          const [stTitle, ...rest] = line.split('|');
+          return { title: (stTitle || '').trim(), detail: rest.join('|').trim() };
+        });
+
+        const newTopic = {
+          id: 'tp-' + Date.now().toString(36),
+          category,
+          alarmCode,
+          title,
+          summary,
+          duration,
+          estimatedTime: '10-15 นาที',
+          videoUrl,
+          tools: tools.length ? tools : ['เครื่องมือพื้นฐาน'],
+          safety: safety.length ? safety : ['ปฏิบัติตามกฎความปลอดภัยหน้างาน'],
+          steps: steps.length ? steps : [{ title: 'ดำเนินการตามวิดีโอสาธิต', detail: summary || title }]
+        };
+
+        const res = await postToSheet({ action: 'addTopic', machineId, topic: newTopic });
+        if (!res.ok) {
+          showToast(res.message || 'เพิ่มหัวข้อไม่สำเร็จ');
+          return;
+        }
+        const targetMachine = findMachine(machineId);
+        if (targetMachine) targetMachine.topics.push(newTopic);
+        saveDemoMachines(machines);
+        showToast('บันทึกหัวข้อและวิดีโอเรียบร้อย');
+        renderAdminPanel();
+      });
+
+      contentEl.querySelectorAll('.js-view-topic').forEach((btn) => {
+        btn.addEventListener('click', () => navigateTo(btn.dataset.m, btn.dataset.t));
+      });
+
+      contentEl.querySelectorAll('.js-del-topic').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const mId = btn.dataset.m;
+          const tId = btn.dataset.t;
+          const res = await postToSheet({ action: 'deleteTopic', topicId: tId });
+          if (!res.ok) {
+            showToast(res.message || 'ลบไม่สำเร็จ');
+            return;
+          }
+          const m = findMachine(mId);
+          if (m) m.topics = m.topics.filter((t) => t.id !== tId);
+          saveDemoMachines(machines);
+          showToast('ลบหัวข้อแล้ว');
+          renderAdminPanel();
+        });
+      });
+    } else if (adminTab === 'employees') {
+      contentEl.innerHTML = `
+        <div class="admin-card">
+          <h2>👤 เพิ่มพนักงานเข้าใช้งานระบบ</h2>
+          <form id="addEmpForm" class="form-grid">
+            <div class="form-field">
+              <label>รหัสพนักงาน *</label>
+              <input type="text" id="eId" class="form-control" placeholder="เช่น EMP003" required />
+            </div>
+            <div class="form-field">
+              <label>ชื่อ - นามสกุล *</label>
+              <input type="text" id="eName" class="form-control" placeholder="เช่น กิตติพงษ์ ช่างซ่อม" required />
+            </div>
+            <div class="form-field">
+              <label>สิทธิ์ / ตำแหน่ง</label>
+              <select id="eRole" class="form-control">
+                <option value="Technician">Technician (พนักงานทั่วไป)</option>
+                <option value="Maintenance Engineer">Maintenance Engineer</option>
+                <option value="Admin">Admin (จัดการระบบได้)</option>
+              </select>
+            </div>
+            <div class="form-field full" style="flex-direction:row; justify-content:flex-end;">
+              <button type="submit" class="btn btn-primary">เพิ่มพนักงาน</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="admin-card">
+          <h2>👥 รายชื่อพนักงานในระบบ (${employees.length})</h2>
+          <div class="admin-list">
+            ${employees
+              .map(
+                (e) => `
+                <div class="admin-row">
+                  <div class="admin-row-info">
+                    <span class="admin-row-title">${escapeHtml(e.id)} — ${escapeHtml(e.name)}</span>
+                    <span class="admin-row-sub">
+                      ${escapeHtml(e.role)} •
+                      <strong style="color:${e.active !== false ? '#047857' : '#be123c'}">
+                        ${e.active !== false ? 'เปิดใช้งาน' : 'ระงับสิทธิ์'}
+                      </strong>
+                    </span>
+                  </div>
+                  <div class="admin-row-actions">
+                    <button type="button" class="btn btn-ghost btn-sm js-toggle-emp" data-id="${escapeHtml(e.id)}">
+                      ${e.active !== false ? 'ระงับสิทธิ์' : 'เปิดใช้งาน'}
+                    </button>
+                    ${
+                      e.id !== 'ADMIN'
+                        ? `<button type="button" class="btn btn-danger-ghost js-del-emp" data-id="${escapeHtml(e.id)}">ลบ</button>`
+                        : ''
+                    }
+                  </div>
+                </div>
+              `
+              )
+              .join('')}
+          </div>
+        </div>
+      `;
+
+      document.getElementById('addEmpForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const id = document.getElementById('eId').value.trim().toUpperCase();
+        const name = document.getElementById('eName').value.trim();
+        const role = document.getElementById('eRole').value;
+
+        const newEmp = { id, name, role, active: true };
+        const res = await postToSheet({ action: 'addEmployee', employee: newEmp });
+        if (!res.ok) {
+          showToast(res.message || 'เพิ่มพนักงานไม่สำเร็จ');
+          return;
+        }
+        const list = getDemoEmployees();
+        if (!list.some((x) => x.id.toUpperCase() === id)) {
+          list.push(newEmp);
+          saveDemoEmployees(list);
+        }
+        showToast(`เพิ่มพนักงาน ${id} เรียบร้อย`);
+        renderAdminPanel();
+      });
+
+      contentEl.querySelectorAll('.js-toggle-emp').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const targetId = btn.dataset.id;
+          const res = await postToSheet({ action: 'toggleEmployee', empId: targetId });
+          if (!res.ok) {
+            showToast(res.message || 'อัปเดตไม่สำเร็จ');
+            return;
+          }
+          const list = getDemoEmployees();
+          const item = list.find((x) => x.id.toUpperCase() === targetId.toUpperCase());
+          if (item) item.active = item.active === false ? true : false;
+          saveDemoEmployees(list);
+          showToast('อัปเดตสถานะพนักงานแล้ว');
+          renderAdminPanel();
+        });
+      });
+
+      contentEl.querySelectorAll('.js-del-emp').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const targetId = btn.dataset.id;
+          const res = await postToSheet({ action: 'deleteEmployee', empId: targetId });
+          if (!res.ok) {
+            showToast(res.message || 'ลบไม่สำเร็จ');
+            return;
+          }
+          const list = getDemoEmployees().filter(
+            (x) => x.id.toUpperCase() !== targetId.toUpperCase()
+          );
+          saveDemoEmployees(list);
+          showToast('ลบพนักงานแล้ว');
+          renderAdminPanel();
+        });
+      });
+    }
+  }
+
+  // ================= MAIN ROUTER =================
+  async function render() {
+    await loadMachinesFromSheet();
+
+    const emp = getLoggedInEmployee();
+    if (!emp) {
+      renderLoginGate();
+      return;
+    }
+
+    topbar.hidden = false;
+    userPill.hidden = false;
+    userPillName.textContent = `${emp.name} (${emp.id})`;
+    if (openAdminBtn) openAdminBtn.hidden = !isAdminUser(emp);
+
+    const { machineId, topicId, view } = getRouteParams();
+
+    if (view === 'admin') {
+      renderAdminPanel();
+      return;
+    }
+
+    const machine = findMachine(machineId);
+
+    if (!machine) {
+      renderHome();
+      return;
+    }
+
+    if (topicId) {
+      const topic = machine.topics.find((t) => t.id === topicId);
+      if (topic) {
+        renderTopic(machine, topic);
+        return;
+      }
+    }
+
+    renderMachine(machine);
+  }
+
+  window.addEventListener('popstate', () => {
+    stopDemoPlayer();
+    render();
+  });
+
+  render();
+})();
