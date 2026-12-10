@@ -51,6 +51,10 @@
   let searchQuery = '';
   let activeCategory = 'all';
   let adminTab = 'machines'; // 'machines' | 'topics' | 'employees'
+  let editingMachineId = null;
+  let editingTopicId = null;
+  let editingTopicMachineId = null;
+  let editingEmpId = null;
   let demoTimer = null;
   let cameraStream = null;
   let scanInterval = null;
@@ -1232,6 +1236,10 @@
     appRoot.querySelectorAll('[data-admintab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         adminTab = btn.dataset.admintab;
+        editingMachineId = null;
+        editingTopicId = null;
+        editingTopicMachineId = null;
+        editingEmpId = null;
         renderAdminPanel();
       });
     });
@@ -1239,33 +1247,35 @@
     const contentEl = document.getElementById('adminTabContent');
 
     if (adminTab === 'machines') {
+      const editM = editingMachineId ? findMachine(editingMachineId) : null;
       contentEl.innerHTML = `
         <div class="admin-card">
-          <h2>➕ เพิ่มเครื่องจักรใหม่</h2>
+          <h2>${editM ? `✏️ แก้ไขเครื่องจักร: ${escapeHtml(editM.code)}` : '➕ เพิ่มเครื่องจักรใหม่'}</h2>
           <form id="addMachineForm" class="form-grid">
             <div class="form-field">
               <label>รหัสเครื่อง (Code) *</label>
-              <input type="text" id="mCode" class="form-control" placeholder="เช่น CNC-04" required />
+              <input type="text" id="mCode" class="form-control" placeholder="เช่น CNC-04" value="${escapeHtml(editM?.code || '')}" required />
             </div>
             <div class="form-field">
               <label>ชื่อเครื่องจักร *</label>
-              <input type="text" id="mName" class="form-control" placeholder="เช่น เครื่องกลึง CNC Lathe" required />
+              <input type="text" id="mName" class="form-control" placeholder="เช่น เครื่องกลึง CNC Lathe" value="${escapeHtml(editM?.name || '')}" required />
             </div>
             <div class="form-field">
               <label>โซน / Line</label>
-              <input type="text" id="mLoc" class="form-control" placeholder="เช่น Line D — โซนประกอบ" />
+              <input type="text" id="mLoc" class="form-control" placeholder="เช่น Line D — โซนประกอบ" value="${escapeHtml(editM?.location || '')}" />
             </div>
             <div class="form-field">
               <label>คำอธิบายสั้นๆ</label>
-              <input type="text" id="mDesc" class="form-control" placeholder="รายละเอียดเครื่องจักร" />
+              <input type="text" id="mDesc" class="form-control" placeholder="รายละเอียดเครื่องจักร" value="${escapeHtml(editM?.description || '')}" />
             </div>
             <div class="form-field full">
               <label>ลิงก์รูปภาพเครื่องจักร (Google Drive หรือ URL รูปภาพ)</label>
-              <input type="text" id="mImageUrl" class="form-control" placeholder="https://drive.google.com/file/d/XXXXX/view?usp=sharing" />
+              <input type="text" id="mImageUrl" class="form-control" placeholder="https://drive.google.com/file/d/XXXXX/view?usp=sharing" value="${escapeHtml(editM?.imageUrl || '')}" />
               <span class="form-hint">* รองรับลิงก์แชร์ Google Drive (ตั้งค่า Anyone with the link -> Viewer) หรือลิงก์รูป .jpg/.png</span>
             </div>
-            <div class="form-field full" style="flex-direction:row; justify-content:flex-end;">
-              <button type="submit" class="btn btn-primary">บันทึกเครื่องจักร</button>
+            <div class="form-field full" style="flex-direction:row; justify-content:flex-end; gap:8px;">
+              ${editM ? `<button type="button" class="btn btn-ghost" id="cancelEditMachineBtn">ยกเลิกแก้ไข</button>` : ''}
+              <button type="submit" class="btn btn-primary">${editM ? 'บันทึกการแก้ไข' : 'บันทึกเครื่องจักร'}</button>
             </div>
           </form>
         </div>
@@ -1283,6 +1293,7 @@
                   </div>
                   <div class="admin-row-actions">
                     <button type="button" class="btn btn-ghost btn-sm js-admin-qr" data-id="${escapeHtml(m.id)}">QR Code</button>
+                    <button type="button" class="btn btn-ghost btn-sm js-edit-machine" data-id="${escapeHtml(m.id)}">แก้ไข</button>
                     <button type="button" class="btn btn-danger-ghost js-del-machine" data-id="${escapeHtml(m.id)}">ลบ</button>
                   </div>
                 </div>
@@ -1293,6 +1304,13 @@
         </div>
       `;
 
+      if (editM) {
+        document.getElementById('cancelEditMachineBtn').addEventListener('click', () => {
+          editingMachineId = null;
+          renderAdminPanel();
+        });
+      }
+
       document.getElementById('addMachineForm').addEventListener('submit', async (e) => {
         e.preventDefault();
         const code = document.getElementById('mCode').value.trim().toUpperCase();
@@ -1300,8 +1318,24 @@
         const location = document.getElementById('mLoc').value.trim();
         const description = document.getElementById('mDesc').value.trim();
         const imageUrl = document.getElementById('mImageUrl').value.trim();
-        const id = code.toLowerCase().replace(/[^a-z0-9-]/g, '') + '-' + Date.now().toString().slice(-4);
 
+        if (editM) {
+          const updated = { ...editM, code, name, location, description, imageUrl };
+          const res = await postToSheet({ action: 'updateMachine', machine: updated });
+          if (!res.ok) {
+            showToast(res.message || 'แก้ไขไม่สำเร็จ');
+            return;
+          }
+          const idx = machines.findIndex((m) => m.id === editM.id);
+          if (idx >= 0) machines[idx] = updated;
+          saveDemoMachines(machines);
+          editingMachineId = null;
+          showToast(`อัปเดตเครื่อง ${code} เรียบร้อย`);
+          renderAdminPanel();
+          return;
+        }
+
+        const id = code.toLowerCase().replace(/[^a-z0-9-]/g, '') + '-' + Date.now().toString().slice(-4);
         const newMachine = { id, code, name, location, description, imageUrl, topics: [] };
         const res = await postToSheet({ action: 'addMachine', machine: newMachine });
         if (!res.ok) {
@@ -1316,6 +1350,14 @@
 
       contentEl.querySelectorAll('.js-admin-qr').forEach((btn) => {
         btn.addEventListener('click', () => openSingleQrModal(btn.dataset.id));
+      });
+
+      contentEl.querySelectorAll('.js-edit-machine').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          editingMachineId = btn.dataset.id;
+          renderAdminPanel();
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        });
       });
 
       contentEl.querySelectorAll('.js-del-machine').forEach((btn) => {
@@ -1337,16 +1379,31 @@
         m.topics.map((t) => ({ ...t, machineId: m.id, machineCode: m.code }))
       );
       const allCats = getAllCategories();
+      const editTopic =
+        editingTopicId && editingTopicMachineId
+          ? findMachine(editingTopicMachineId)?.topics.find((t) => t.id === editingTopicId) || null
+          : null;
+
+      const editToolsText = editTopic ? (editTopic.tools || []).join('\n') : '';
+      const editSafetyText = editTopic ? (editTopic.safety || []).join('\n') : '';
+      const editStepsText = editTopic
+        ? (editTopic.steps || []).map((s) => `${s.title}|${s.detail}`).join('\n')
+        : '';
 
       contentEl.innerHTML = `
         <div class="admin-card">
-          <h2>🎬 เพิ่มหัวข้อแก้ไข Alarm / เปลี่ยนอะไหล่ &amp; วิดีโอ</h2>
+          <h2>${editTopic ? `✏️ แก้ไขหัวข้อ: ${escapeHtml(editTopic.title)}` : '🎬 เพิ่มหัวข้อแก้ไข Alarm / เปลี่ยนอะไหล่ &amp; วิดีโอ'}</h2>
           <form id="addTopicForm" class="form-grid">
             <div class="form-field">
               <label>เลือกเครื่องจักร *</label>
               <select id="tMachineId" class="form-control" required>
                 ${machines
-                  .map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.code)} — ${escapeHtml(m.name)}</option>`)
+                  .map(
+                    (m) =>
+                      `<option value="${escapeHtml(m.id)}" ${
+                        editTopic && editingTopicMachineId === m.id ? 'selected' : ''
+                      }>${escapeHtml(m.code)} — ${escapeHtml(m.name)}</option>`
+                  )
                   .join('')}
               </select>
             </div>
@@ -1354,7 +1411,12 @@
               <label>หมวดหมู่ *</label>
               <select id="tCategory" class="form-control">
                 ${allCats
-                  .map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(getCategoryMeta(c).label)}</option>`)
+                  .map(
+                    (c) =>
+                      `<option value="${escapeHtml(c)}" ${
+                        editTopic && editTopic.category === c ? 'selected' : ''
+                      }>${escapeHtml(getCategoryMeta(c).label)}</option>`
+                  )
                   .join('')}
                 <option value="__new__">+ เพิ่มหมวดหมู่ใหม่...</option>
               </select>
@@ -1369,43 +1431,44 @@
             </div>
             <div class="form-field">
               <label>รหัส Alarm (ถ้ามี)</label>
-              <input type="text" id="tAlarmCode" class="form-control" placeholder="เช่น AL-205" />
+              <input type="text" id="tAlarmCode" class="form-control" placeholder="เช่น AL-205" value="${escapeHtml(editTopic?.alarmCode || '')}" />
             </div>
             <div class="form-field">
               <label>ความยาววิดีโอ / เวลาทำ</label>
-              <input type="text" id="tDuration" class="form-control" value="03:00" placeholder="เช่น 03:00" />
+              <input type="text" id="tDuration" class="form-control" value="${escapeHtml(editTopic?.duration || '03:00')}" placeholder="เช่น 03:00" />
             </div>
             <div class="form-field full">
               <label>ชื่อหัวข้อ *</label>
-              <input type="text" id="tTitle" class="form-control" placeholder="เช่น แก้ไข Alarm AL-205: Servo Error หรือ เปลี่ยนสายพานแกน Y" required />
+              <input type="text" id="tTitle" class="form-control" placeholder="เช่น แก้ไข Alarm AL-205: Servo Error หรือ เปลี่ยนสายพานแกน Y" value="${escapeHtml(editTopic?.title || '')}" required />
             </div>
             <div class="form-field full">
               <label>คำอธิบายสั้นๆ</label>
-              <input type="text" id="tSummary" class="form-control" placeholder="สรุปอาการหรือสิ่งที่ต้องทำ" />
+              <input type="text" id="tSummary" class="form-control" placeholder="สรุปอาการหรือสิ่งที่ต้องทำ" value="${escapeHtml(editTopic?.summary || '')}" />
             </div>
             <div class="form-field full">
               <label>ลิงก์วิดีโอ Google Drive / YouTube / MP4</label>
-              <input type="text" id="tVideoUrl" class="form-control" placeholder="https://drive.google.com/file/d/XXXXX/view?usp=sharing" />
+              <input type="text" id="tVideoUrl" class="form-control" placeholder="https://drive.google.com/file/d/XXXXX/view?usp=sharing" value="${escapeHtml(editTopic?.videoUrl || '')}" />
               <span class="form-hint">* แนะนำให้แชร์ไฟล์ใน Google Drive เป็น "Anyone with the link -> Viewer" แล้วนำลิงก์มาวางตรงนี้ได้เลย</span>
             </div>
             <div class="form-field full">
               <label>ลิงก์รูปภาพปกหัวข้อ (Google Drive หรือ URL รูปภาพ)</label>
-              <input type="text" id="tImageUrl" class="form-control" placeholder="https://drive.google.com/file/d/YYYYY/view?usp=sharing" />
+              <input type="text" id="tImageUrl" class="form-control" placeholder="https://drive.google.com/file/d/YYYYY/view?usp=sharing" value="${escapeHtml(editTopic?.imageUrl || '')}" />
             </div>
             <div class="form-field">
               <label>เครื่องมือ/อะไหล่ (บรรทัดละ 1 อย่าง)</label>
-              <textarea id="tTools" class="form-control" placeholder="ประแจเบอร์ 10&#10;ไขควงแฉก"></textarea>
+              <textarea id="tTools" class="form-control" placeholder="ประแจเบอร์ 10&#10;ไขควงแฉก">${escapeHtml(editToolsText)}</textarea>
             </div>
             <div class="form-field">
               <label>ข้อควรระวัง (บรรทัดละ 1 ข้อ)</label>
-              <textarea id="tSafety" class="form-control" placeholder="กด Emergency Stop ก่อนเริ่มงาน&#10;ตัดไฟหลักก่อนถอดสาย"></textarea>
+              <textarea id="tSafety" class="form-control" placeholder="กด Emergency Stop ก่อนเริ่มงาน&#10;ตัดไฟหลักก่อนถอดสาย">${escapeHtml(editSafetyText)}</textarea>
             </div>
             <div class="form-field full">
               <label>ขั้นตอนการทำ (บรรทัดละ 1 ขั้นตอน รูปแบบ: หัวข้อ | รายละเอียด)</label>
-              <textarea id="tSteps" class="form-control" placeholder="ปิดสวิตช์หลัก|หมุน Main Breaker ไปที่ OFF&#10;ถอดอะไหล่เดิม|ใช้ประแจคลายน็อต 4 ตัว"></textarea>
+              <textarea id="tSteps" class="form-control" placeholder="ปิดสวิตช์หลัก|หมุน Main Breaker ไปที่ OFF&#10;ถอดอะไหล่เดิม|ใช้ประแจคลายน็อต 4 ตัว">${escapeHtml(editStepsText)}</textarea>
             </div>
-            <div class="form-field full" style="flex-direction:row; justify-content:flex-end;">
-              <button type="submit" class="btn btn-primary">บันทึกหัวข้อและวิดีโอ</button>
+            <div class="form-field full" style="flex-direction:row; justify-content:flex-end; gap:8px;">
+              ${editTopic ? `<button type="button" class="btn btn-ghost" id="cancelEditTopicBtn">ยกเลิกแก้ไข</button>` : ''}
+              <button type="submit" class="btn btn-primary">${editTopic ? 'บันทึกการแก้ไข' : 'บันทึกหัวข้อและวิดีโอ'}</button>
             </div>
           </form>
         </div>
@@ -1426,6 +1489,7 @@
                   </div>
                   <div class="admin-row-actions">
                     <button type="button" class="btn btn-ghost btn-sm js-view-topic" data-m="${escapeHtml(t.machineId)}" data-t="${escapeHtml(t.id)}">เปิดดู</button>
+                    <button type="button" class="btn btn-ghost btn-sm js-edit-topic" data-m="${escapeHtml(t.machineId)}" data-t="${escapeHtml(t.id)}">แก้ไข</button>
                     <button type="button" class="btn btn-danger-ghost js-del-topic" data-m="${escapeHtml(t.machineId)}" data-t="${escapeHtml(t.id)}">ลบ</button>
                   </div>
                 </div>
@@ -1435,6 +1499,14 @@
           </div>
         </div>
       `;
+
+      if (editTopic) {
+        document.getElementById('cancelEditTopicBtn').addEventListener('click', () => {
+          editingTopicId = null;
+          editingTopicMachineId = null;
+          renderAdminPanel();
+        });
+      }
 
       const catSelect = document.getElementById('tCategory');
       const customCatInput = document.getElementById('tCustomCategory');
@@ -1477,14 +1549,14 @@
           return { title: (stTitle || '').trim(), detail: rest.join('|').trim() };
         });
 
-        const newTopic = {
-          id: 'tp-' + Date.now().toString(36),
+        const topicPayload = {
+          id: editTopic ? editTopic.id : 'tp-' + Date.now().toString(36),
           category,
           alarmCode,
           title,
           summary,
           duration,
-          estimatedTime: '10-15 นาที',
+          estimatedTime: editTopic?.estimatedTime || '10-15 นาที',
           videoUrl,
           imageUrl,
           tools: tools.length ? tools : ['เครื่องมือพื้นฐาน'],
@@ -1492,13 +1564,33 @@
           steps: steps.length ? steps : [{ title: 'ดำเนินการตามวิดีโอสาธิต', detail: summary || title }]
         };
 
-        const res = await postToSheet({ action: 'addTopic', machineId, topic: newTopic });
+        if (editTopic) {
+          const res = await postToSheet({ action: 'updateTopic', machineId, topic: topicPayload });
+          if (!res.ok) {
+            showToast(res.message || 'แก้ไขหัวข้อไม่สำเร็จ');
+            return;
+          }
+          const oldMachine = findMachine(editingTopicMachineId);
+          if (oldMachine) {
+            oldMachine.topics = oldMachine.topics.filter((t) => t.id !== editTopic.id);
+          }
+          const newMachine = findMachine(machineId);
+          if (newMachine) newMachine.topics.push(topicPayload);
+          saveDemoMachines(machines);
+          editingTopicId = null;
+          editingTopicMachineId = null;
+          showToast('อัปเดตหัวข้อเรียบร้อย');
+          renderAdminPanel();
+          return;
+        }
+
+        const res = await postToSheet({ action: 'addTopic', machineId, topic: topicPayload });
         if (!res.ok) {
           showToast(res.message || 'เพิ่มหัวข้อไม่สำเร็จ');
           return;
         }
         const targetMachine = findMachine(machineId);
-        if (targetMachine) targetMachine.topics.push(newTopic);
+        if (targetMachine) targetMachine.topics.push(topicPayload);
         saveDemoMachines(machines);
         showToast('บันทึกหัวข้อและวิดีโอเรียบร้อย');
         renderAdminPanel();
@@ -1506,6 +1598,15 @@
 
       contentEl.querySelectorAll('.js-view-topic').forEach((btn) => {
         btn.addEventListener('click', () => navigateTo(btn.dataset.m, btn.dataset.t));
+      });
+
+      contentEl.querySelectorAll('.js-edit-topic').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          editingTopicMachineId = btn.dataset.m;
+          editingTopicId = btn.dataset.t;
+          renderAdminPanel();
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        });
       });
 
       contentEl.querySelectorAll('.js-del-topic').forEach((btn) => {
@@ -1525,28 +1626,33 @@
         });
       });
     } else if (adminTab === 'employees') {
+      const editEmp = editingEmpId
+        ? employees.find((x) => x.id.toUpperCase() === editingEmpId.toUpperCase()) || null
+        : null;
+
       contentEl.innerHTML = `
         <div class="admin-card">
-          <h2>👤 เพิ่มพนักงานเข้าใช้งานระบบ</h2>
+          <h2>${editEmp ? `✏️ แก้ไขข้อมูลพนักงาน: ${escapeHtml(editEmp.id)}` : '👤 เพิ่มพนักงานเข้าใช้งานระบบ'}</h2>
           <form id="addEmpForm" class="form-grid">
             <div class="form-field">
               <label>รหัสพนักงาน *</label>
-              <input type="text" id="eId" class="form-control" placeholder="เช่น EMP003" required />
+              <input type="text" id="eId" class="form-control" placeholder="เช่น EMP003" value="${escapeHtml(editEmp?.id || '')}" ${editEmp ? 'readonly' : ''} required />
             </div>
             <div class="form-field">
               <label>ชื่อ - นามสกุล *</label>
-              <input type="text" id="eName" class="form-control" placeholder="เช่น กิตติพงษ์ ช่างซ่อม" required />
+              <input type="text" id="eName" class="form-control" placeholder="เช่น กิตติพงษ์ ช่างซ่อม" value="${escapeHtml(editEmp?.name || '')}" required />
             </div>
             <div class="form-field">
               <label>สิทธิ์ / ตำแหน่ง</label>
               <select id="eRole" class="form-control">
-                <option value="Technician">Technician (พนักงานทั่วไป)</option>
-                <option value="Maintenance Engineer">Maintenance Engineer</option>
-                <option value="Admin">Admin (จัดการระบบได้)</option>
+                <option value="Technician" ${editEmp?.role === 'Technician' ? 'selected' : ''}>Technician (พนักงานทั่วไป)</option>
+                <option value="Maintenance Engineer" ${editEmp?.role === 'Maintenance Engineer' ? 'selected' : ''}>Maintenance Engineer</option>
+                <option value="Admin" ${editEmp?.role === 'Admin' ? 'selected' : ''}>Admin (จัดการระบบได้)</option>
               </select>
             </div>
-            <div class="form-field full" style="flex-direction:row; justify-content:flex-end;">
-              <button type="submit" class="btn btn-primary">เพิ่มพนักงาน</button>
+            <div class="form-field full" style="flex-direction:row; justify-content:flex-end; gap:8px;">
+              ${editEmp ? `<button type="button" class="btn btn-ghost" id="cancelEditEmpBtn">ยกเลิกแก้ไข</button>` : ''}
+              <button type="submit" class="btn btn-primary">${editEmp ? 'บันทึกการแก้ไข' : 'เพิ่มพนักงาน'}</button>
             </div>
           </form>
         </div>
@@ -1568,6 +1674,7 @@
                     </span>
                   </div>
                   <div class="admin-row-actions">
+                    <button type="button" class="btn btn-ghost btn-sm js-edit-emp" data-id="${escapeHtml(e.id)}">แก้ไข</button>
                     <button type="button" class="btn btn-ghost btn-sm js-toggle-emp" data-id="${escapeHtml(e.id)}">
                       ${e.active !== false ? 'ระงับสิทธิ์' : 'เปิดใช้งาน'}
                     </button>
@@ -1585,11 +1692,35 @@
         </div>
       `;
 
+      if (editEmp) {
+        document.getElementById('cancelEditEmpBtn').addEventListener('click', () => {
+          editingEmpId = null;
+          renderAdminPanel();
+        });
+      }
+
       document.getElementById('addEmpForm').addEventListener('submit', async (e) => {
         e.preventDefault();
         const id = document.getElementById('eId').value.trim().toUpperCase();
         const name = document.getElementById('eName').value.trim();
         const role = document.getElementById('eRole').value;
+
+        if (editEmp) {
+          const updatedEmp = { ...editEmp, name, role };
+          const res = await postToSheet({ action: 'updateEmployee', employee: updatedEmp });
+          if (!res.ok) {
+            showToast(res.message || 'แก้ไขพนักงานไม่สำเร็จ');
+            return;
+          }
+          const list = getDemoEmployees();
+          const idx = list.findIndex((x) => x.id.toUpperCase() === id);
+          if (idx >= 0) list[idx] = updatedEmp;
+          saveDemoEmployees(list);
+          editingEmpId = null;
+          showToast(`อัปเดตพนักงาน ${id} เรียบร้อย`);
+          renderAdminPanel();
+          return;
+        }
 
         const newEmp = { id, name, role, active: true };
         const res = await postToSheet({ action: 'addEmployee', employee: newEmp });
@@ -1604,6 +1735,14 @@
         }
         showToast(`เพิ่มพนักงาน ${id} เรียบร้อย`);
         renderAdminPanel();
+      });
+
+      contentEl.querySelectorAll('.js-edit-emp').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          editingEmpId = btn.dataset.id;
+          renderAdminPanel();
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        });
       });
 
       contentEl.querySelectorAll('.js-toggle-emp').forEach((btn) => {
