@@ -1006,6 +1006,22 @@ input {
   border: 1px solid var(--part-border);
 }
 
+.badge-custom {
+  background: #f5f3ff;
+  color: #6d28d9;
+  border: 1px solid #ddd6fe;
+}
+
+.topic-thumb-fallback.is-custom {
+  background: linear-gradient(135deg, #f5f3ff, #ede9fe);
+  color: #6d28d9;
+}
+
+.pill-custom {
+  background: #f5f3ff;
+  color: #6d28d9;
+}
+
 .badge-code {
   background: var(--surface-muted);
   color: var(--text);

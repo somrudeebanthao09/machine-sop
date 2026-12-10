@@ -186,6 +186,61 @@
     return MACHINE_ACCENTS[(idx >= 0 ? idx : 0) % MACHINE_ACCENTS.length];
   }
 
+  function getCategoryMeta(cat) {
+    const key = String(cat || 'alarm').trim();
+    if (key === 'alarm') {
+      return {
+        key: 'alarm',
+        label: 'แก้ไข Alarm',
+        badgeClass: 'badge-alarm',
+        thumbClass: 'is-alarm',
+        thumbLabel: '⚠️ ALARM'
+      };
+    }
+    if (key === 'part') {
+      return {
+        key: 'part',
+        label: 'เปลี่ยนอะไหล่',
+        badgeClass: 'badge-part',
+        thumbClass: 'is-part',
+        thumbLabel: '🔧 PART'
+      };
+    }
+    return {
+      key,
+      label: key,
+      badgeClass: 'badge-custom',
+      thumbClass: 'is-custom',
+      thumbLabel: '📌 SOP'
+    };
+  }
+
+  function getAllCategories() {
+    const set = new Set(['alarm', 'part']);
+    try {
+      const saved = JSON.parse(localStorage.getItem('sop_custom_categories') || '[]');
+      if (Array.isArray(saved)) saved.forEach((c) => c && set.add(String(c).trim()));
+    } catch (_) {}
+    machines.forEach((m) =>
+      (m.topics || []).forEach((t) => {
+        if (t.category) set.add(String(t.category).trim());
+      })
+    );
+    return Array.from(set);
+  }
+
+  function saveCustomCategory(cat) {
+    if (!cat || cat === 'alarm' || cat === 'part') return;
+    try {
+      const saved = JSON.parse(localStorage.getItem('sop_custom_categories') || '[]');
+      const list = Array.isArray(saved) ? saved : [];
+      if (!list.includes(cat)) {
+        list.push(cat);
+        localStorage.setItem('sop_custom_categories', JSON.stringify(list));
+      }
+    } catch (_) {}
+  }
+
   function buildMachineUrl(machineId) {
     const url = new URL(window.location.href);
     url.search = '';
@@ -471,6 +526,7 @@
                   .map((m) => {
                     const alarmCount = m.topics.filter((t) => t.category === 'alarm').length;
                     const partCount = m.topics.filter((t) => t.category === 'part').length;
+                    const otherCount = m.topics.filter((t) => t.category !== 'alarm' && t.category !== 'part').length;
                     const accent = getMachineAccent(m);
                     const imgSrc = parseImageSource(m.imageUrl);
                     return `
@@ -509,6 +565,7 @@
                             <div class="meta-counts">
                               <span class="pill-mini pill-alarm">${alarmCount} Alarm</span>
                               <span class="pill-mini pill-part">${partCount} อะไหล่</span>
+                              ${otherCount > 0 ? `<span class="pill-mini pill-custom">+${otherCount} อื่นๆ</span>` : ''}
                             </div>
                             <button type="button" class="btn btn-ghost btn-sm js-open-machine" data-machine="${escapeHtml(m.id)}">
                               ดูหัวข้อ →
@@ -597,16 +654,21 @@
         </section>
 
         <div class="filter-row">
-          <div class="tabs" role="tablist">
+          <div class="tabs" role="tablist" style="flex-wrap:wrap;">
             <button type="button" class="tab-btn ${activeCategory === 'all' ? 'active' : ''}" data-cat="all">
               ทั้งหมด (${machine.topics.length})
             </button>
-            <button type="button" class="tab-btn ${activeCategory === 'alarm' ? 'active' : ''}" data-cat="alarm">
-              แก้ไข Alarm (${machine.topics.filter((t) => t.category === 'alarm').length})
-            </button>
-            <button type="button" class="tab-btn ${activeCategory === 'part' ? 'active' : ''}" data-cat="part">
-              เปลี่ยนอะไหล่ (${machine.topics.filter((t) => t.category === 'part').length})
-            </button>
+            ${Array.from(new Set(machine.topics.map((t) => t.category)))
+              .map((catKey) => {
+                const meta = getCategoryMeta(catKey);
+                const count = machine.topics.filter((t) => t.category === catKey).length;
+                return `
+                  <button type="button" class="tab-btn ${activeCategory === catKey ? 'active' : ''}" data-cat="${escapeHtml(catKey)}">
+                    ${escapeHtml(meta.label)} (${count})
+                  </button>
+                `;
+              })
+              .join('')}
           </div>
 
           <div class="search-wrap" style="max-width: 300px;">
@@ -632,6 +694,7 @@
                   .map((t) => {
                     const vInfo = parseVideoSource(t.videoUrl);
                     const tImg = parseImageSource(t.imageUrl);
+                    const cMeta = getCategoryMeta(t.category);
                     return `
                       <article class="topic-card js-open-topic" data-topic="${escapeHtml(t.id)}">
                         <div class="topic-card-left">
@@ -639,15 +702,15 @@
                             ${
                               tImg
                                 ? `<img src="${escapeHtml(tImg)}" alt="${escapeHtml(t.title)}" loading="lazy" />`
-                                : `<div class="topic-thumb-fallback ${t.category === 'alarm' ? 'is-alarm' : 'is-part'}">
-                                    <span>${t.category === 'alarm' ? '⚠️ ALARM' : '🔧 PART'}</span>
+                                : `<div class="topic-thumb-fallback ${cMeta.thumbClass}">
+                                    <span>${escapeHtml(cMeta.thumbLabel)}</span>
                                   </div>`
                             }
                           </div>
                           <div class="topic-card-main">
                             <div class="topic-badges">
-                              <span class="badge ${t.category === 'alarm' ? 'badge-alarm' : 'badge-part'}">
-                                ${t.category === 'alarm' ? 'แก้ไข Alarm' : 'เปลี่ยนอะไหล่'}
+                              <span class="badge ${cMeta.badgeClass}">
+                                ${escapeHtml(cMeta.label)}
                               </span>
                               ${t.alarmCode ? `<span class="badge badge-code">${escapeHtml(t.alarmCode)}</span>` : ''}
                               ${vInfo.type === 'drive' ? `<span class="badge badge-drive">Google Drive</span>` : ''}
@@ -766,8 +829,8 @@
           <section class="guide-header-card">
             <div class="topic-badges">
               <span class="code-pill" style="--card-accent: ${accent}">${escapeHtml(machine.code)}</span>
-              <span class="badge ${topic.category === 'alarm' ? 'badge-alarm' : 'badge-part'}">
-                ${topic.category === 'alarm' ? 'แก้ไข Alarm' : 'เปลี่ยนอะไหล่'}
+              <span class="badge ${getCategoryMeta(topic.category).badgeClass}">
+                ${escapeHtml(getCategoryMeta(topic.category).label)}
               </span>
               ${topic.alarmCode ? `<span class="badge badge-code">${escapeHtml(topic.alarmCode)}</span>` : ''}
               ${vInfo.type === 'drive' ? `<span class="badge badge-drive">Google Drive Video</span>` : ''}
@@ -1273,6 +1336,7 @@
       const allTopics = machines.flatMap((m) =>
         m.topics.map((t) => ({ ...t, machineId: m.id, machineCode: m.code }))
       );
+      const allCats = getAllCategories();
 
       contentEl.innerHTML = `
         <div class="admin-card">
@@ -1289,9 +1353,19 @@
             <div class="form-field">
               <label>หมวดหมู่ *</label>
               <select id="tCategory" class="form-control">
-                <option value="alarm">แก้ไข Alarm</option>
-                <option value="part">เปลี่ยนอะไหล่</option>
+                ${allCats
+                  .map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(getCategoryMeta(c).label)}</option>`)
+                  .join('')}
+                <option value="__new__">+ เพิ่มหมวดหมู่ใหม่...</option>
               </select>
+              <input
+                type="text"
+                id="tCustomCategory"
+                class="form-control"
+                placeholder="พิมพ์ชื่อหมวดหมู่ใหม่ เช่น ตรวจเช็คประจำวัน"
+                style="margin-top:6px;"
+                hidden
+              />
             </div>
             <div class="form-field">
               <label>รหัส Alarm (ถ้ามี)</label>
@@ -1346,7 +1420,7 @@
                   <div class="admin-row-info">
                     <span class="admin-row-title">[${escapeHtml(t.machineCode)}] ${escapeHtml(t.title)}</span>
                     <span class="admin-row-sub">
-                      ${t.category === 'alarm' ? 'แก้ไข Alarm' : 'เปลี่ยนอะไหล่'}
+                      ${escapeHtml(getCategoryMeta(t.category).label)}
                       ${t.videoUrl ? '• มีลิงก์วิดีโอแล้ว' : '• โหมด Demo'}
                     </span>
                   </div>
@@ -1362,10 +1436,27 @@
         </div>
       `;
 
+      const catSelect = document.getElementById('tCategory');
+      const customCatInput = document.getElementById('tCustomCategory');
+      catSelect.addEventListener('change', () => {
+        const isNew = catSelect.value === '__new__';
+        customCatInput.hidden = !isNew;
+        customCatInput.required = isNew;
+        if (isNew) customCatInput.focus();
+      });
+
       document.getElementById('addTopicForm').addEventListener('submit', async (e) => {
         e.preventDefault();
         const machineId = document.getElementById('tMachineId').value;
-        const category = document.getElementById('tCategory').value;
+        let category = catSelect.value;
+        if (category === '__new__') {
+          category = customCatInput.value.trim();
+          if (!category) {
+            showToast('กรุณากรอกชื่อหมวดหมู่ใหม่');
+            return;
+          }
+          saveCustomCategory(category);
+        }
         const alarmCode = document.getElementById('tAlarmCode').value.trim() || null;
         const duration = document.getElementById('tDuration').value.trim() || '03:00';
         const title = document.getElementById('tTitle').value.trim();
