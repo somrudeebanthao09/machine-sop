@@ -86,31 +86,27 @@
     }
   }
 
-  async function verifyEmployeeId(empId) {
+  async function verifyEmployeeId(empId, password) {
     const cleanId = empId.trim().toUpperCase();
+    const cleanPass = String(password || '').trim();
     if (!cleanId) return { ok: false, message: 'กรุณากรอกรหัสพนักงาน' };
+    if (!cleanPass) return { ok: false, message: 'กรุณากรอกรหัสผ่าน' };
 
-    if (config.APPS_SCRIPT_URL) {
-      try {
-        const url = `${config.APPS_SCRIPT_URL}?action=login&empId=${encodeURIComponent(cleanId)}`;
-        const res = await fetch(url);
-        const json = await res.json();
-        return json;
-      } catch (err) {
-        return { ok: false, message: 'ไม่สามารถเชื่อมต่อ Google Sheets ได้ กรุณาลองใหม่อีกครั้ง' };
-      }
+    if (!config.APPS_SCRIPT_URL) {
+      return {
+        ok: false,
+        message: 'ยังไม่ได้เชื่อมต่อ Google Sheets (กรุณาใส่ APPS_SCRIPT_URL ใน config.js)'
+      };
     }
 
-    // Demo fallback mode
-    const demoList = getDemoEmployees();
-    const found = demoList.find((e) => e.id.toUpperCase() === cleanId);
-    if (found) {
-      if (found.active === false) {
-        return { ok: false, message: 'รหัสพนักงานนี้ถูกระงับการใช้งาน' };
-      }
-      return { ok: true, employee: found };
+    try {
+      const url = `${config.APPS_SCRIPT_URL}?action=login&empId=${encodeURIComponent(cleanId)}&password=${encodeURIComponent(cleanPass)}`;
+      const res = await fetch(url);
+      const json = await res.json();
+      return json;
+    } catch (err) {
+      return { ok: false, message: 'ไม่สามารถเชื่อมต่อ Google Sheets ได้ กรุณาลองใหม่อีกครั้ง' };
     }
-    return { ok: false, message: `ไม่พบรหัสพนักงาน "${cleanId}" ในระบบ` };
   }
 
   async function postToSheet(payload) {
@@ -379,8 +375,8 @@
               : ''
           }
 
-          <h1 class="login-title">ยืนยันรหัสพนักงาน</h1>
-          <p class="login-subtitle">กรอกรหัสพนักงานที่ Admin ลงทะเบียนไว้ในระบบเพื่อเข้าดูคู่มือและวิดีโอ</p>
+          <h1 class="login-title">เข้าสู่ระบบพนักงาน</h1>
+          <p class="login-subtitle">กรอกรหัสพนักงานและรหัสผ่านที่ลงทะเบียนไว้ใน Google Sheets</p>
 
           <form id="loginForm">
             <div class="input-group">
@@ -390,8 +386,21 @@
                 id="empIdInput"
                 class="emp-input"
                 placeholder="เช่น EMP001"
-                autocomplete="off"
+                autocomplete="username"
                 autofocus
+                required
+              />
+            </div>
+
+            <div class="input-group">
+              <label for="empPassInput" class="input-label">รหัสผ่าน (Password)</label>
+              <input
+                type="password"
+                id="empPassInput"
+                class="emp-input"
+                style="text-transform:none; letter-spacing:0.06em;"
+                placeholder="กรอกรหัสผ่าน"
+                autocomplete="current-password"
                 required
               />
             </div>
@@ -402,38 +411,14 @@
               เข้าสู่ระบบ
             </button>
           </form>
-
-          ${
-            isDemo
-              ? `
-                <div class="demo-hint-box">
-                  <span>โหมดทดสอบ (Demo):</span>
-                  <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                    ${(config.DEMO_EMPLOYEES || [])
-                      .map(
-                        (e) =>
-                          `<button type="button" class="demo-chip js-demo-emp" data-id="${escapeHtml(e.id)}">${escapeHtml(e.id)}</button>`
-                      )
-                      .join('')}
-                  </div>
-                </div>
-              `
-              : ''
-          }
         </div>
       </div>
     `;
 
     const empInput = document.getElementById('empIdInput');
+    const passInput = document.getElementById('empPassInput');
     const loginError = document.getElementById('loginError');
     const submitBtn = document.getElementById('loginSubmitBtn');
-
-    appRoot.querySelectorAll('.js-demo-emp').forEach((chip) => {
-      chip.addEventListener('click', () => {
-        empInput.value = chip.dataset.id;
-        empInput.focus();
-      });
-    });
 
     document.getElementById('loginForm').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -441,16 +426,17 @@
       submitBtn.disabled = true;
       submitBtn.textContent = 'กำลังตรวจสอบ...';
 
-      const result = await verifyEmployeeId(empInput.value);
+      const result = await verifyEmployeeId(empInput.value, passInput.value);
       if (result.ok && result.employee) {
         setLoggedInEmployee(result.employee);
         showToast(`ยินดีต้อนรับ ${result.employee.name} (${result.employee.id})`);
         render();
       } else {
-        loginError.textContent = result.message || 'รหัสพนักงานไม่ถูกต้อง';
+        loginError.textContent = result.message || 'รหัสพนักงานหรือรหัสผ่านไม่ถูกต้อง';
         loginError.hidden = false;
         submitBtn.disabled = false;
         submitBtn.textContent = 'เข้าสู่ระบบ';
+        passInput.value = '';
         empInput.focus();
       }
     });
@@ -1650,6 +1636,10 @@
                 <option value="Admin" ${editEmp?.role === 'Admin' ? 'selected' : ''}>Admin (จัดการระบบได้)</option>
               </select>
             </div>
+            <div class="form-field">
+              <label>${editEmp ? 'เปลี่ยนรหัสผ่าน (เว้นว่างถ้าใช้เดิม)' : 'รหัสผ่าน (Password) *'}</label>
+              <input type="text" id="ePass" class="form-control" placeholder="${editEmp ? 'เว้นว่างถ้าไม่เปลี่ยน' : 'เช่น 1234'}" ${editEmp ? '' : 'required'} />
+            </div>
             <div class="form-field full" style="flex-direction:row; justify-content:flex-end; gap:8px;">
               ${editEmp ? `<button type="button" class="btn btn-ghost" id="cancelEditEmpBtn">ยกเลิกแก้ไข</button>` : ''}
               <button type="submit" class="btn btn-primary">${editEmp ? 'บันทึกการแก้ไข' : 'เพิ่มพนักงาน'}</button>
@@ -1704,9 +1694,10 @@
         const id = document.getElementById('eId').value.trim().toUpperCase();
         const name = document.getElementById('eName').value.trim();
         const role = document.getElementById('eRole').value;
+        const password = document.getElementById('ePass').value.trim();
 
         if (editEmp) {
-          const updatedEmp = { ...editEmp, name, role };
+          const updatedEmp = { ...editEmp, name, role, ...(password ? { password } : {}) };
           const res = await postToSheet({ action: 'updateEmployee', employee: updatedEmp });
           if (!res.ok) {
             showToast(res.message || 'แก้ไขพนักงานไม่สำเร็จ');
@@ -1722,7 +1713,7 @@
           return;
         }
 
-        const newEmp = { id, name, role, active: true };
+        const newEmp = { id, name, role, password: password || '1234', active: true };
         const res = await postToSheet({ action: 'addEmployee', employee: newEmp });
         if (!res.ok) {
           showToast(res.message || 'เพิ่มพนักงานไม่สำเร็จ');
