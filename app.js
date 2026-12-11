@@ -1232,6 +1232,54 @@
 
     const contentEl = document.getElementById('adminTabContent');
 
+    // Check if there is old local data from before Google Sheets was connected
+    let localUnsyncedMachines = [];
+    if (config.APPS_SCRIPT_URL) {
+      try {
+        const rawLocal = localStorage.getItem('sop_demo_machines');
+        if (rawLocal) {
+          const parsedLocal = JSON.parse(rawLocal);
+          const sheetIds = new Set(machines.map((m) => m.id));
+          localUnsyncedMachines = parsedLocal.filter(
+            (lm) => !sheetIds.has(lm.id) && !['mc-01', 'mc-02', 'mc-03'].includes(lm.id)
+          );
+        }
+      } catch (_) {}
+    }
+
+    if (localUnsyncedMachines.length > 0) {
+      const syncBanner = document.createElement('div');
+      syncBanner.className = 'admin-card';
+      syncBanner.style.background = '#fffbeb';
+      syncBanner.style.borderColor = '#fde68a';
+      syncBanner.innerHTML = `
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+          <div>
+            <strong style="color:#92400e;">พบข้อมูลที่เคยเพิ่มไว้ในเครื่องนี้ (${localUnsyncedMachines.length} เครื่อง)</strong>
+            <div style="font-size:13px; color:#92400e;">เช่น ${escapeHtml(localUnsyncedMachines.map((m) => m.code).join(', '))} — กดปุ่มนี้เพื่อย้ายขึ้น Google Sheet ให้มือถือและคอมเห็นตรงกัน</div>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="syncLocalToSheetBtn">นำเข้าขึ้น Google Sheet</button>
+        </div>
+      `;
+      contentEl.parentNode.insertBefore(syncBanner, contentEl);
+
+      document.getElementById('syncLocalToSheetBtn').addEventListener('click', async (e) => {
+        const btn = e.target;
+        btn.disabled = true;
+        btn.textContent = 'กำลังนำเข้า...';
+        for (const lm of localUnsyncedMachines) {
+          await postToSheet({ action: 'addMachine', machine: lm });
+          for (const lt of lm.topics || []) {
+            await postToSheet({ action: 'addTopic', machineId: lm.id, topic: lt });
+          }
+          machines.push(lm);
+        }
+        localStorage.removeItem('sop_demo_machines');
+        showToast('นำเข้าข้อมูลขึ้น Google Sheet เรียบร้อย!');
+        renderAdminPanel();
+      });
+    }
+
     if (adminTab === 'machines') {
       const editM = editingMachineId ? findMachine(editingMachineId) : null;
       contentEl.innerHTML = `
