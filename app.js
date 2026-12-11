@@ -127,12 +127,36 @@
     try {
       const res = await fetch(`${config.APPS_SCRIPT_URL}?action=data`);
       const json = await res.json();
-      if (json && json.ok && Array.isArray(json.machines) && json.machines.length > 0) {
-        machines = json.machines;
+      if (json && json.ok && Array.isArray(json.machines)) {
+        if (json.machines.length > 0) {
+          machines = json.machines;
+          dataLoadedFromSheet = true;
+          return;
+        }
+
+        // Google Sheet is empty -> auto-migrate any machines/videos saved in this browser
+        machines = [];
+        const rawLocal = localStorage.getItem('sop_demo_machines');
+        if (rawLocal) {
+          const parsedLocal = JSON.parse(rawLocal);
+          if (Array.isArray(parsedLocal) && parsedLocal.length > 0) {
+            machines = parsedLocal;
+            dataLoadedFromSheet = true;
+            for (const lm of parsedLocal) {
+              await postToSheet({ action: 'addMachine', machine: lm });
+              for (const lt of lm.topics || []) {
+                await postToSheet({ action: 'addTopic', machineId: lm.id, topic: lt });
+              }
+            }
+            localStorage.removeItem('sop_demo_machines');
+            showToast('ย้ายข้อมูลเครื่องจักรและวิดีโอของคุณขึ้น Google Sheet เรียบร้อย!');
+            return;
+          }
+        }
         dataLoadedFromSheet = true;
       }
     } catch (_) {
-      // Fallback silently to local data.js
+      // Network error
     }
   }
 
