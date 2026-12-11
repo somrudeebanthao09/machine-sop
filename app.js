@@ -280,6 +280,15 @@
       .replace(/"/g, '&quot;');
   }
 
+  function formatDuration(val) {
+    const str = String(val ?? '').trim();
+    if (!str) return '02:00';
+    // Fix Google Sheets auto-converted time like "Sat Dec 30 1899 09:42:04 GMT+0642..."
+    const match = str.match(/1899\s+(\d{2}:\d{2})/);
+    if (match) return match[1];
+    return str;
+  }
+
   function stopDemoPlayer() {
     if (demoTimer) {
       clearInterval(demoTimer);
@@ -734,7 +743,7 @@
                           </div>
                         </div>
                         <div class="topic-card-side">
-                          <span>${escapeHtml(t.duration)} • ${t.steps.length} ขั้นตอน</span>
+                          <span>${escapeHtml(formatDuration(t.duration))} • ${t.steps.length} ขั้นตอน</span>
                           <span class="play-circle-mini" aria-hidden="true">▶</span>
                         </div>
                       </article>
@@ -852,19 +861,31 @@
             <h1>${escapeHtml(topic.title)}</h1>
             <p>${escapeHtml(topic.summary)}</p>
             <div class="guide-meta-strip">
-              <span>ความยาววิดีโอ: <strong>${escapeHtml(topic.duration)}</strong></span>
+              <span>ความยาววิดีโอ: <strong>${escapeHtml(formatDuration(topic.duration))}</strong></span>
               <span>เวลาดำเนินการ: <strong>${escapeHtml(topic.estimatedTime)}</strong></span>
               <span>จำนวนขั้นตอน: <strong>${topic.steps.length} ขั้นตอน</strong></span>
             </div>
           </section>
 
-          <section class="video-card">
+          <section class="video-card" id="videoCard">
             <div class="video-frame">${videoHtml}</div>
-            ${
-              vInfo.type === 'demo'
-                ? `<p class="video-caption">* โหมดวิดีโอสาธิต (ใส่ลิงก์ Google Drive ใน Google Sheet หรือ <code>data.js</code> เพื่อเล่นวิดีโอจริง)</p>`
-                : ''
-            }
+            <div class="video-toolbar">
+              <span class="video-caption" style="margin:0;">
+                ${
+                  vInfo.type === 'demo'
+                    ? '* โหมดวิดีโอสาธิต (ใส่ลิงก์ Google Drive ใน Admin Panel เพื่อเล่นวิดีโอจริง)'
+                    : 'กดปุ่มด้านขวาเพื่อขยายดูเต็มจอบนหน้าเว็บได้ทันที'
+                }
+              </span>
+              <div style="display:flex; gap:8px;">
+                <button type="button" class="btn btn-primary btn-sm video-fullscreen-open" id="videoFullscreenBtn">
+                  ⛶ ขยายเต็มจอ
+                </button>
+                <button type="button" class="btn btn-ghost btn-sm video-fullscreen-close" id="videoFullscreenCloseBtn">
+                  ✕ ปิดเต็มจอ
+                </button>
+              </div>
+            </div>
           </section>
 
           <section class="guide-two-col">
@@ -920,6 +941,20 @@
     document.getElementById('backHomeShortBtn').addEventListener('click', () => {
       navigateTo(null, null);
     });
+
+    const videoCard = document.getElementById('videoCard');
+    const fsOpenBtn = document.getElementById('videoFullscreenBtn');
+    const fsCloseBtn = document.getElementById('videoFullscreenCloseBtn');
+    if (videoCard && fsOpenBtn && fsCloseBtn) {
+      fsOpenBtn.addEventListener('click', () => {
+        videoCard.classList.add('is-fullscreen');
+        document.body.style.overflow = 'hidden';
+      });
+      fsCloseBtn.addEventListener('click', () => {
+        videoCard.classList.remove('is-fullscreen');
+        document.body.style.overflow = '';
+      });
+    }
 
     function updateChecklistProgress(notifyComplete = false) {
       const boxes = Array.from(appRoot.querySelectorAll('.step-check'));
